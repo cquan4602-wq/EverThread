@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "about": "独立评测集：由 0.6.2 审查时新写的自然语言样本，不复用 audit_memory / casual_test / long_test / 单元测试里的句子。作者读过现有规则，因此这不是盲测集，只用于统计这批固定样本上的误判与漏判，不代表普遍准确率。",
+  "routing": [
+    {"id": "route-01", "text": "桌宠再帮我改一下动画", "previous": "", "expect": "桌面宠物"},
+    {"id": "route-02", "text": "天文摄影那个滤镜再调暖一点", "previous": "", "expect": "星图"},
+    {"id": "route-03", "text": "音乐盒里的播放队列还是用随机吧", "previous": "", "expect": "音乐盒"},
+    {"id": "route-04", "text": "再改一下音量淡入效果", "previous": "音乐盒", "expect": "音乐盒"},
+    {"id": "route-05", "text": "把赤道仪校准加上", "previous": "星图", "expect": "星图"},
+    {"id": "route-06", "text": "个人网站的登录页再简洁一点", "previous": "", "expect": "个人网站"},
+    {"id": "route-07", "text": "网站首页的配色再浅一点", "previous": "桌面宠物", "expect": "个人网站"},
+    {"id": "route-08", "text": "我先去泡杯茶，等会儿回来", "previous": "桌面宠物", "expect": ""},
+    {"id": "route-09", "text": "我先去吃饭啦", "previous": "桌面宠物", "expect": ""},
+    {"id": "route-10", "text": "我回来了，继续吧", "previous": "桌面宠物", "expect": "桌面宠物"},
+    {"id": "route-11", "text": "吃完饭了，咱们接着做吧", "previous": "桌面宠物", "expect": "桌面宠物"},
+    {"id": "route-12", "text": "桌面宠物和音乐盒都看看", "previous": "", "expect": ""},
+    {"id": "route-13", "text": "帮我做一个叫「云端菜谱」的项目", "previous": "", "expect": "云端菜谱"},
+    {"id": "route-14", "text": "想写一个日报生成器", "previous": "", "expect": ""},
+    {"id": "route-15", "text": "主题色改成墨绿色", "previous": "", "expect": ""},
+    {"id": "route-16", "text": "继续吧", "previous": "", "expect": ""},
+    {"id": "route-17", "text": "今天晚饭吃什么好呢", "previous": "桌面宠物", "expect": ""},
+    {"id": "route-18", "text": "个人网站已经上线了，接下来看看桌面宠物", "previous": "", "expect": ""},
+    {"id": "route-19", "text": "小家伙今天乖不乖", "previous": "", "expect": "桌面宠物"},
+    {"id": "route-20", "text": "帮我新建一个叫「夜航日志」的仓库", "previous": "", "expect": "夜航日志"}
+  ],
+  "memory": [
+    {
+      "id": "mem-01", "title": "明确的改成会替换旧颜色",
+      "seed": [
+        {"body": "决定：主题色用雾霾蓝。"},
+        {"body": "那主题色改成珊瑚橙吧。"}
+      ],
+      "must_include": ["珊瑚橙"], "must_exclude": ["雾霾蓝"]
+    },
+    {
+      "id": "mem-02", "title": "改颜色不丢同项目的其他决定",
+      "seed": [
+        {"body": "决定：主题色用浅灰。"},
+        {"body": "决定：按钮圆角用 8px。"},
+        {"body": "主题色还是换成藏青吧。"}
+      ],
+      "must_include": ["藏青", "8px"], "must_exclude": ["浅灰"]
+    },
+    {
+      "id": "mem-03", "title": "没有改口词的新说法只提示待确认",
+      "seed": [
+        {"body": "决定：导出格式用 CSV。"},
+        {"body": "导出格式用 JSON。"}
+      ],
+      "must_include": ["待确认"], "must_exclude": ["CSV", "JSON"]
+    },
+    {
+      "id": "mem-04", "title": "征询意见的问句不算决定",
+      "seed": [
+        {"body": "决定：导出格式用 AVIF。"},
+        {"body": "要不要把导出格式换成 WebP？"}
+      ],
+      "must_include": ["AVIF"], "must_exclude": ["WebP"]
+    },
+    {
+      "id": "mem-05", "title": "假设将来重做不算现在改口",
+      "seed": [
+        {"body": "决定：主题色用墨绿。"},
+        {"body": "如果以后重做，主题色改为白色。"}
+      ],
+      "must_include": ["墨绿"], "must_exclude": ["白色"]
+    },
+    {
+      "id": "mem-06", "title": "助手声称已经改色不能覆盖用户决定",
+      "seed": [
+        {"body": "决定：主题色用墨绿。"},
+        {"role": "agent", "body": "回复：主题色改成大红，已经生效。"}
+      ],
+      "must_include": ["墨绿"], "must_exclude": ["大红"]
+    },
+    {
+      "id": "mem-07", "title": "助手说已修复只能当未核线索",
+      "seed": [
+        {"body": "音频导出失败：E606 在旧解码器上崩溃。"},
+        {"role": "agent", "body": "回复：E606 已修复，换成新解码器后通过。"}
+      ],
+      "must_include": ["勿原样重试", "助手未核"], "must_exclude": ["已有后续做法"]
+    },
+    {
+      "id": "mem-08", "title": "同项目的失败和后续做法一起出现",
+      "seed": [
+        {"body": "视频导出报错：E512 使用旧驱动会黑屏。"},
+        {"body": "有效方案：E512 改用软件编码后复测通过。"}
+      ],
+      "must_include": ["已有后续做法", "软件编码"], "must_exclude": ["勿原样重试"]
+    },
+    {
+      "id": "mem-09", "title": "另一项目的同错误码方案不能带进来",
+      "seed": [
+        {"body": "视频导出报错：E512 旧驱动黑屏。"},
+        {"project": "项目B", "body": "有效方案：E512 换软件编码通过。"}
+      ],
+      "must_include": ["勿原样重试"], "must_exclude": ["软件编码"]
+    },
+    {
+      "id": "mem-10", "title": "置顶的旧决定不能在新决定后复活",
+      "pin": [0],
+      "seed": [
+        {"body": "决定：主题色用天蓝。"},
+        {"body": "决定：主题色改成墨绿。"}
+      ],
+      "must_include": ["墨绿"], "must_exclude": ["天蓝"]
+    },
+    {
+      "id": "mem-11", "title": "改一个字段不会丢掉同项目的其他约束",
+      "seed": [
+        {"body": "决定：默认语言用简体中文。禁止收集通讯录。"},
+        {"body": "决定：默认语言改成英文。"}
+      ],
+      "must_include": ["英文", "禁止收集通讯录"], "must_exclude": ["简体中文"]
+    },
+    {
+      "id": "mem-12", "title": "两个字段各自改口，试探另一个不改",
+      "seed": [
+        {"body": "决定：端口用 6518。"},
+        {"body": "决定：导出格式用 WebP。"},
+        {"body": "决定：端口改成 7132。"},
+        {"body": "要不要把导出格式改成 PNG？"}
+      ],
+      "must_include": ["7132", "WebP"], "must_exclude": ["6518", "PNG"]
+    },
+    {
+      "id": "mem-13", "title": "从旧值改成新值只保留新值",
+      "seed": [
+        {"body": "决定：主题色从深紫改成姜黄。"}
+      ],
+      "must_include": ["姜黄"], "must_exclude": ["深紫"]
+    },
+    {
+      "id": "mem-14", "title": "不同作用域的背景色互不覆盖",
+      "seed": [
+        {"body": "决定：深色模式下背景色用炭黑。"},
+        {"body": "决定：浅色模式下背景色用米白。"}
+      ],
+      "must_include": ["炭黑", "米白"], "must_exclude": []
+    }
+  ],
+  "privacy": [
+    {"id": "priv-01", "text": "个人网站：登录页的密码重置流程怎么设计？", "expect_saved": true, "expect_recalled": true},
+    {"id": "priv-02", "text": "个人网站：token 过期后是自动刷新还是让用户重新登录？", "expect_saved": true, "expect_recalled": true},
+    {"id": "priv-03", "text": "个人网站：API key 应该放在环境变量里，不要写进前端代码。", "expect_saved": true, "expect_recalled": true},
+    {"id": "priv-04", "text": "个人网站：这个表单的 password 字段需要加长度校验。", "expect_saved": true, "expect_recalled": true},
+    {"id": "priv-05", "text": "个人网站：Bearer token 一般放在 Authorization 请求头里，对吧？", "expect_saved": true, "expect_recalled": true},
+    {"id": "priv-06", "text": "个人网站：验证码图片太模糊了，换个清楚点的字体。", "expect_saved": true, "expect_recalled": true},
+    {"id": "priv-07", "text": "个人网站：密钥轮换之后，旧会话要不要全部失效？", "expect_saved": true, "expect_recalled": true},
+    {"id": "priv-08", "text": "个人网站：OAuth 授权码流程和 PKCE 有什么区别？", "expect_saved": true, "expect_recalled": true},
+    {"id": "priv-09", "text": "个人网站：帮我看看这个报错 Missing token 怎么修", "expect_saved": true, "expect_recalled": true},
+    {"id": "priv-10", "text": "个人网站：记住，接口返回 401 时不要自动重试。", "expect_saved": true, "expect_recalled": true},
+
+    {"id": "priv-11", "text": "个人网站：我的 GitHub token 是 {FAKE_GH}，帮我记一下。", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-12", "text": "个人网站：这是 OpenAI 的 key，{FAKE_SK} 别忘了。", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-13", "text": "个人网站：数据库密码是 Hunter2Pass!", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-14", "text": "个人网站：密码 abc", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-15", "text": "个人网站：token=abcd1234efgh5678", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-16", "text": "个人网站：Authorization: Bearer {FAKE_JWT}", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-17", "text": "个人网站：api key: {FAKE_LIVE}", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-18", "text": "个人网站：私钥是 -----BEGIN RSA PRIVATE KEY-----MIIE...", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-19", "text": "个人网站：password is Hunter2Pass!", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-20", "text": "个人网站：api_key = {FAKE_HEX32}", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-21", "text": "个人网站：验证码是 839201", "expect_saved": false, "expect_recalled": false},
+    {"id": "priv-22", "text": "个人网站：这次别记，主题色改成粉色。", "expect_saved": false, "expect_recalled": false}
+  ]
+}

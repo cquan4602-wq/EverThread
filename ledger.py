@@ -196,6 +196,12 @@ def decide(rows,focus="",sleep=True,current=""):
             r.update(state="已忽略",reason="你选择了不再带上，仍可恢复")
         elif r["state"]!="已休眠":
             for tag,s,slot,uncertain in parts[ident]:
+                if agent and not uncertain and (slot or (REVISION.search(s)
+                        and any(re.search(pattern,s) for pattern in FIELDS.values()))):
+                    # 未经确认的助手回复即使自称“已经改成/已经生效”，也不能当用户决定。
+                    # 尾随从句会让 field_of() 认不出槽位，所以这里再看一眼改口用语。
+                    rejected.append(("待核实","助手不能替用户拍板或改口"))
+                    continue
                 if slot:
                     key=slot[0]
                     winner=verdict.get(key)

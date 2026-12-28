@@ -98,6 +98,14 @@ class LedgerTests(unittest.TestCase):
         self.review(et.run()["notes"][0]["id"],"confirm")
         self.assertIn("已有后续做法",self.packet())
 
+    def test_agent_change_claim_with_tail_is_not_kept(self):
+        self.save("决定：主题色用墨绿。")
+        self.event(1, self.a+"看看主题色")
+        self.event(1, "主题色改成大红，已经生效。", kind="Stop")
+        text=self.packet()
+        self.assertIn("墨绿",text)
+        self.assertNotIn("大红",text)
+
     def test_negative(self):
         for s in ("未验证","not verified","未经证实"):
             self.assertEqual(et.memory.classify(s),"待验证")

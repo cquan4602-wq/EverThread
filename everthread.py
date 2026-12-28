@@ -6,10 +6,30 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HOME = Path(os.getenv("EVERTHREAD_HOME") or Path.home()/".everthread")
 
-def run(op="list", **d):
+
+def connect_db():
+    """Open memory.db with settings that tolerate concurrent hook processes.
+
+    WAL lets a hook write while the panel (or another hook) is reading. WAL is
+    saved in the database file, so an existing memory.db is upgraded in place
+    without touching any rows. busy_timeout gives a concurrent writer time to
+    finish instead of failing immediately with "database is locked".
+    """
     HOME.mkdir(exist_ok=True, parents=True)
-    db = sqlite3.connect(HOME/"memory.db")
+    db = sqlite3.connect(HOME/"memory.db", timeout=10)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA busy_timeout=10000")
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.OperationalError:
+        # 升级时若旧进程恰好占着锁，先沿用当前模式；下次连接会再尝试切 WAL。
+        pass
+    db.execute("PRAGMA synchronous=NORMAL")
+    return db
+
+
+def run(op="list", **d):
+    db = connect_db()
     try:
         with db:
             db.executescript(bridge.SCHEMA + """

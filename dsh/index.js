@@ -32,10 +32,19 @@ export function apply(ctx) {
     try {
       const user=messages.filter(m=>m.source?.kind==='user')
       if(user.length && session?.id){
-        const state={turn,context:'',answer:'',key:String(turn)+':'+user.at(-1).id}
+        const key=String(turn)+':'+user.at(-1).id
+        const previous=states.get(session)
+        // One turn can have several steps (model -> tool -> model ...).
+        // The bridge only answers the first step, so keep that packet for
+        // every remaining step of the same turn. A new user message or a new
+        // turn has a different key and starts with a fresh state.
+        const state=previous?.key===key ? previous : {turn,context:'',answer:'',key,fetched:false}
         states.set(session,state)
-        state.context=await ask({session_id:session.id,turn_id:state.key,
-          hook_event_name:'UserPromptSubmit',prompt:user.map(textOf).join('\n')})
+        if(!state.fetched){
+          state.context=await ask({session_id:session.id,turn_id:state.key,
+            hook_event_name:'UserPromptSubmit',prompt:user.map(textOf).join('\n')})
+          state.fetched=true
+        }
       }
     } catch { states.delete(session) }
     return next()

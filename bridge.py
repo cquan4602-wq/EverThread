@@ -24,9 +24,44 @@ CREATE TABLE IF NOT EXISTS et_options(key TEXT PRIMARY KEY, value INTEGER);
 """
 PLAIN = ("用简单的日常说法，直接说要做什么、为什么。没必要时不用解释过程，"
          "不要播报分类、切换、压缩等后台动作。")
-PRIVATE = re.compile(r"别记|不要记|不记录|不保存|隐私模式|off the record|do not (?:remember|save)|"
-                     r"密码|密钥|验证码|口令|私钥|password|api[ _-]?key|authorization:|"
-                     r"bearer\s+|token\s*[:=]|sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{10,}|-----BEGIN", re.I)
+# 明确说“这一轮别记/不保存”：整轮跳过，既不召回也不写入（和以前一样）。
+OPTOUT = re.compile(r"别记|不要记|不记录|不保存|隐私模式|off the record|do not (?:remember|save)", re.I)
+
+# 只是提到“密码、token、API key、验证码”是在正常聊开发；只有出现真实凭据样子的值
+# 才当作敏感内容：常见 token 前缀 / PEM 头、Authorization 后的凭据值、或
+# “关键词 + 是/为/:/=”后紧跟的凭据样字符串。
+_CRED_VALUE = r"[A-Za-z0-9][A-Za-z0-9!@#$%^&*_.+\-]{2,}"
+_CRED_END = r"(?![A-Za-z0-9_(\[\{.])"   # 后面紧跟 ( [ { . 时是代码/调用，不是凭据
+_NOT_PLAIN_WORD = (
+    r"(?!(?:empty|null|none|missing|required|invalid|expired|wrong|correct|optional|hidden|masked|"
+    r"shown|visible|undefined|true|false|set|unset|changed|updated|reset|forgotten|here|this|that|"
+    r"there|not|your|my|any|all|every|some|more|less|long|short|strong|weak|valid|enabled|disabled|"
+    r"str|int|float|bool|bytes|string|number|boolean|object|array|dict|list|void|minimum|maximum|"
+    r"min|max|type|types|value|values|field|fields|param|params|variable|function|method|class|"
+    r"interface|request|response)\b)"
+)
+_ASSIGN = r"(?:[:=：]|is\b|改成了|改成|改为|设成|设为|设置为|换成|换为|重置为|是|为)"
+_CRED_KEYWORD = (
+    r"(?:password|passwd|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?token|"
+    r"refresh[ _-]?token|secret[ _-]?key|client[ _-]?secret)"
+)
+SECRET = re.compile(
+    r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{12,}"
+    r"|(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}"
+    r"|(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{10,}"
+    r"|(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}"
+    r"|(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])"
+    r"|-----BEGIN"
+    r"|authorization\s*[:=]\s*(?:basic|bearer|token)\s+[A-Za-z0-9._~+/=\-]{8,}"
+    r"|bearer\s+[A-Za-z0-9._~+/=\-]{8,}"
+    r"|" + _CRED_KEYWORD + r"\s*" + _ASSIGN + r"\s*[\"']?" + _NOT_PLAIN_WORD + _CRED_VALUE + _CRED_END +
+    r"|(?:密码|口令|私钥|验证码|密钥)\s*" + _ASSIGN + r"\s*[\"']?" + _CRED_VALUE + _CRED_END +
+    r"|(?:密码|口令|私钥|验证码|密钥)\s+" + _CRED_VALUE + _CRED_END,
+    re.I,
+)
+# 提示词仍用“整轮跳过”的判断（明确别记，或出现疑似凭据）；
+# 助手回复只用 SECRET，避免正常讨论密码/token 的回复被丢掉。
+PRIVATE = re.compile(r"(?:" + OPTOUT.pattern + r")|(?:" + SECRET.pattern + r")", re.I)
 NAMED = re.compile(r"(?:新建|创建|新开|做|开发|写|搭建)(?:一个|一款|个)?(?:叫做?|名为|项目[：:]|会话[：:])\s*[「“《\"]?([\w·-]{2,32}?)(?:的项目|的软件|的应用|的会话)?(?=[」”》\"，。！、,：:\s!?？]|$)")
 REFERENCE = re.compile(r"上次那个|之前那个|先前那个|前一个项目|之前的项目|之前做的|上回那个|另一个项目|以前那个|还记得")
 NEW = re.compile(r"(?:新建|创建|新开|做|开发|写|搭建)(?:一个新的|一个|一款|新的|个(?!人))?"
@@ -198,7 +233,7 @@ def bridge(db, client, event):
             return ""
         db.execute("UPDATE et_turn SET done=1 WHERE client=? AND thread=? AND turn=?",key)
         reply=(event.get("last_assistant_message") or "").strip()
-        if reply and not PRIVATE.search(reply):
+        if reply and not SECRET.search(reply):
             ledger.save(db,record[0],"回复："+reply[:2000],"agent")
         return ""
     if record:
