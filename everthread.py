@@ -1,5 +1,6 @@
 import json, os, re, sys, sqlite3, webbrowser, secrets
 from pathlib import Path
+from context_engine import DEFAULT, STYLES, SYSTEM_SPACES, compact, validate, header
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HOME = Path(os.getenv("EVERTHREAD_HOME") or Path.home()/".everthread")
@@ -14,6 +15,8 @@ def run(op="list", **d):
             CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, tags TEXT);
             CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT,
             project TEXT, body TEXT, stamp TEXT DEFAULT (datetime('now','localtime')));
+            CREATE TABLE IF NOT EXISTS profiles(project TEXT PRIMARY KEY, settings TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS pins(note INTEGER PRIMARY KEY);
             INSERT OR IGNORE INTO projects VALUES('待整理',''),('全局偏好','');
             """)
             db.execute("BEGIN IMMEDIATE")
@@ -24,9 +27,37 @@ def run(op="list", **d):
                 if not p or len(p)>50 or p in projects:
                     raise ValueError("请输入不重复的空间名（1–50 字）")
                 db.execute("INSERT INTO projects VALUES(?,?)",(p,d.get("tags","")))
+                if d.get("style"):
+                    initial = validate({"style":d["style"]})
+                    db.execute("INSERT OR REPLACE INTO profiles VALUES (?,?)",(p,json.dumps(initial)))
+            elif op in ("profile", "context"):
+                if p not in projects or p in SYSTEM_SPACES:
+                    raise ValueError("请选择独立会话")
+                row = db.execute("SELECT settings FROM profiles WHERE project=?", (p,)).fetchone()
+                profile = validate(json.loads(row[0]) if row else {})
+                if op == "profile":
+                    if "settings" in d:
+                        profile = validate({**profile, **d["settings"]})
+                        header(p, profile)
+                        db.execute("INSERT OR REPLACE INTO profiles VALUES (?,?)",
+                                   (p, json.dumps(profile, ensure_ascii=False)))
+                    return profile
+                if d.get("budget") is not None:
+                    profile = validate({**profile, "budget":d["budget"]})
+                notes = db.execute("""SELECT n.id,n.body,pins.note IS NOT NULL AS pinned
+                    FROM notes n LEFT JOIN pins ON pins.note=n.id
+                    WHERE n.project=? ORDER BY n.id DESC""", (p,)).fetchall()
+                return compact(p, profile, notes, d.get("focus", ""))
+            elif op == "pin":
+                if not db.execute("SELECT 1 FROM notes WHERE id=? AND project=?", (d["id"],p)).fetchone():
+                    raise ValueError("记忆已变动，请刷新")
+                if d["pinned"]:
+                    db.execute("INSERT OR IGNORE INTO pins VALUES (?)", (d["id"],))
+                else:
+                    db.execute("DELETE FROM pins WHERE note=?", (d["id"],))
             elif op in ("save","move","recall"):
                 if not p and op=="save":
-                    hits = [k for k,v in projects.items() if k not in ("待整理","全局偏好")
+                    hits = [k for k,v in projects.items() if k not in SYSTEM_SPACES
                             and any(t.casefold() in body.casefold() for t in [k]+re.split(r"[,，\s]+",v) if len(t)>=2)]
                     p = hits[0] if len(hits)==1 else "待整理"
                 if p not in projects:
@@ -36,13 +67,18 @@ def run(op="list", **d):
                         raise ValueError("请填写记忆")
                     db.execute("INSERT INTO notes(project,body) VALUES(?,?)",(p,body))
                 elif op=="move":
+                    db.execute("DELETE FROM pins WHERE note=?", (d["id"],))
                     db.execute("UPDATE notes SET project=? WHERE id=?",(p,d["id"]))
                 else:
                     return [dict(x) for x in db.execute("SELECT * FROM notes WHERE project=? AND instr(lower(body),lower(?)) ORDER BY id DESC LIMIT 8",(p,body))]
             elif op=="delete":
+                db.execute("DELETE FROM pins WHERE note=?", (d["id"],))
                 db.execute("DELETE FROM notes WHERE id=?",(d["id"],))
             elif op=="list":
-                return dict(projects=projects,notes=[dict(x) for x in db.execute("SELECT * FROM notes ORDER BY id DESC")])
+                return dict(projects=projects, styles=STYLES, defaults=DEFAULT,
+                            system=SYSTEM_SPACES, notes=[dict(x) for x in db.execute(
+                            """SELECT notes.*, pins.note IS NOT NULL AS pinned FROM notes
+                            LEFT JOIN pins ON notes.id=pins.note ORDER BY id DESC""")])
             else:
                 raise ValueError("未知操作")
             return {"project":p}
@@ -80,11 +116,31 @@ if __name__=="__main__":
     if len(sys.argv)>1:
         import argparse
         a=argparse.ArgumentParser()
-        a.add_argument("op",choices=["create","save","list","recall"])
+        a.add_argument("op",choices=["create","save","list","recall","profile","context"])
         a.add_argument("--project",default="")
         a.add_argument("--body",default="")
         a.add_argument("--tags",default="")
-        print(json.dumps(run(**vars(a.parse_args())),ensure_ascii=False))
+        a.add_argument("--focus",default="")
+        a.add_argument("--budget",type=int)
+        a.add_argument("--plain",action="store_true",help="Print only the context, without JSON")
+        for field in ("style","nickname","preferences","voice"):
+            a.add_argument("--"+field)
+        args=vars(a.parse_args())
+        plain=args.pop("plain")
+        if args["op"]=="profile":
+            settings={k:args.pop(k) for k in DEFAULT if args.get(k) is not None}
+            if settings:
+                args["settings"]=settings
+        if plain and args["op"]!="context":
+            a.error("--plain 仅适用于 context")
+        try:
+            result=run(**args)
+        except ValueError as exc:
+            a.error(str(exc))
+        if plain:
+            sys.stdout.buffer.write(result["text"].encode("utf8"))
+        else:
+            print(json.dumps(result,ensure_ascii=False))
     else:
         with HTTPServer(("127.0.0.1",0),Panel) as server:
             url=f"http://127.0.0.1:{server.server_port}/"

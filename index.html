@@ -1,63 +1,353 @@
-<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>EverThread · 记忆工作台</title>
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EverThread · 会话工作台</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f7f7f2;color:#203b35;font:15px/1.6 system-ui;display:flex}aside{width:256px;background:#143d36;color:#fff;padding:32px 20px;min-height:100vh}strong{font: bold 25px Georgia}strong b{color:#caf599;font-size:32px}main{width:min(870px,100%);padding:44px 5%;margin:0 auto}button,input,textarea,select{font:inherit;color:inherit;border:1px solid #dae1da;border-radius:10px;background:white;padding:9px 14px}button,select{cursor:pointer}button:hover{filter:brightness(.93)}aside button{display:flex;width:100%;justify-content:space-between;background:transparent;border:none;text-align:left;overflow-wrap:anywhere;margin:5px 0}aside button:hover,aside .active{background:#30574d;color:#d6ffa7}aside small{display:block;color:#aac6bb;margin:42px 14px 12px}#add{border:1px dashed #70968b;margin-top:24px}header,footer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}h1{margin:6px 0 20px;overflow-wrap:anywhere}small,time,#status{color:#627a70;font-size:13px}article,section,dialog{background:white;border:1px solid #dfe5dc;padding:20px;border-radius:18px;margin-bottom:14px;box-shadow:0 4px 14px #143d3605}textarea{width:100%;resize:vertical;border:none;padding:4px;min-height:88px}select{max-width:55%}.go{background:#164b40;color:white}#status{min-height:32px}p{white-space:pre-wrap;overflow-wrap:anywhere}article button,article select{padding:5px 9px;font-size:13px}em{background:#e7f3da;color:#355834;border-radius:7px;padding:3px 9px;font-style:normal;font-size:13px;overflow-wrap:anywhere}dialog{margin:auto;width:min(400px,95%)}dialog input{width:100%;margin-bottom:16px}dialog::backdrop{background:#102b2666}#empty{text-align:center;padding:32px;color:#64776f}#search{width:100%;margin:0 0 16px} @media(max-width:700px){body{display:block}aside{width:100%;min-height:0;padding:15px}aside small{margin:10px}main{padding:22px 4%}}
+*{box-sizing:border-box}
+:root{--ink:#203c36;--green:#12604f;--line:#dce4dd;--muted:#60766d;--mint:#def1df}
+body{margin:0;background:#f6f7f2;color:var(--ink);font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh}
+[hidden]{display:none!important}
+button,input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid var(--line);border-radius:10px;padding:9px 13px;min-width:0}
+button,select{cursor:pointer}
+button{font-weight:500;font-size:14px;transition:background .15s}
+button:hover{background:#edf4ec}
+:focus-visible{outline:3px solid #88b9aa;outline-offset:2px}
+.go{background:var(--green);border-color:var(--green);color:white}
+.go:hover{background:#0c493d}
+.ghost{background:none;border-color:transparent;color:var(--green)}
+aside{background:#123c35;color:#e4f1e9;padding:30px 16px 22px;display:flex;flex-direction:column;gap:6px}
+.brand{order:-1;font:600 23px Georgia,serif;display:flex;align-items:center;color:white;gap:9px;margin:0 6px 25px}
+.brand svg{width:37px;color:#c2ef9b}
+aside button{width:100%;display:flex;text-align:left;align-items:center;gap:10px;background:none;border:0;padding:11px 12px;margin:2px 0}
+aside button span{overflow-wrap:anywhere;flex:1}
+aside button i{font:17px Georgia;color:#b6d5c8}
+aside button:hover,aside .active{background:#2b584d;color:white}
+aside button small{color:#bbd3c7}
+aside .active i{color:#d4ffa6}
+aside .caption{color:#a5c5b8;margin:24px 12px 5px;letter-spacing:2px}
+#add{justify-content:center;background:#d4f4b8;color:#183e32;font-weight:bold;margin:0 0 16px}
+#add:hover{background:#e2ffca}
+.base{margin-top:auto;padding:16px 10px 0;border-top:1px solid #396054;color:#bdd7ca;font-size:12px}
+main{padding:30px clamp(22px,4vw,72px);width:100%;max-width:1400px;margin:auto;margin-top:0;min-width:0}
+.row,header,footer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+small,time,.caption,.hint{color:var(--muted);font-size:13px}
+.top{height:40px;margin-bottom:22px}
+h1,h2,h3,p{margin:0;overflow-wrap:anywhere}
+h1{font-size:30px;line-height:1.35}
+h2{font-size:18px}
+h3{font-size:16px}
+.title{margin-bottom:24px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(290px,33%);gap:22px;align-items:start}
+.layout.full{grid-template-columns:1fr}
+.panel,article,dialog{background:white;border:1px solid var(--line);padding:21px;border-radius:18px;box-shadow:0 4px 16px #1a463606}
+#intro{position:relative;overflow:hidden;background:#e2efdf;border:1px solid #d6e5d4;border-radius:19px;padding:28px;margin-bottom:22px;isolation:isolate}
+#intro svg{position:absolute;width:350px;height:220px;right:-36px;top:-11px;z-index:-1}
+#intro h2{font-size:23px;margin-bottom:6px}
+#intro p{color:#476558;margin-bottom:20px;max-width:65%}
+#intro .row{justify-content:start}
+#intro button{border:0}
+textarea,input{width:100%}
+textarea{resize:vertical;display:block}
+#draft{border:0;padding:0;min-height:90px;margin-bottom:14px}
+select{max-width:55%}
+#compose footer{padding-top:13px;border-top:1px solid #edf0eb}
+#search{margin:17px 0;background:transparent}
+article{margin-bottom:13px;padding:18px 20px}
+article p{white-space:pre-wrap;margin:14px 0;max-height:290px;overflow:auto}
+article button,article select{padding:5px 8px;font-size:13px}
+article select{max-width:48%}
+em{background:#e6f3e7;color:#2d674f;font-style:normal;font-size:13px;border-radius:8px;padding:4px 9px;overflow-wrap:anywhere}
+.pin{background:#fff3db;color:#884819}
+.empty{text-align:center;padding:30px 0;color:var(--muted)}
+#side{display:grid;gap:16px;min-width:0}
+.person{display:flex;align-items:center;gap:12px;margin:16px 0 8px}
+#symbol{display:grid;place-items:center;border-radius:14px;background:#edf3da;color:#377455;width:45px;height:45px;font:26px Georgia;flex-shrink:0}
+#traits{overflow-wrap:anywhere;white-space:pre-wrap}
+#side .ghost{padding:3px 0}
+#stats{font-size:14px;margin:16px 0 8px}
+meter{width:100%;height:14px;accent-color:var(--green)}
+#preview{width:100%;margin-top:16px}
+#status{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#153f36;color:white;padding:11px 18px;border-radius:12px;z-index:20}
+#status:empty{display:none}
+dialog{margin:auto;width:min(500px,94%);max-height:92vh;color:var(--ink);padding:25px}
+dialog::backdrop{background:#0b302b66;backdrop-filter:blur(3px)}
+dialog label{display:block;margin-top:14px;font-weight:600;font-size:14px}
+dialog label input,dialog label select,dialog label textarea{display:block;max-width:100%;width:100%;font-weight:400;margin:5px 0}
+dialog footer{margin-top:20px}
+dialog .error{color:#aa3922}
+#package{width:min(720px,95%)}
+#output{background:#f5f8f3;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.8;max-height:42vh;min-height:100px;overflow:auto;padding:16px;border-radius:12px;font-family:inherit}
+#count{margin-top:12px;color:var(--green)}
+@media(max-width:1050px){.layout{grid-template-columns:1fr}#side{grid-row:1;grid-template-columns:1fr 1fr}#intro svg{opacity:.35}}
+@media(max-width:750px){body{display:block}aside{padding:14px;display:block}.brand{margin:0 0 10px}aside button{width:auto;flex-shrink:0;margin:0}#add{float:right;margin:0;width:auto;padding:7px 10px}aside .caption,.base{display:none}nav{display:flex;overflow:auto;clear:both}main{padding:18px}.top{margin-bottom:12px}#intro{padding:18px}#intro p{max-width:100%}#intro svg{display:none}#side{grid-template-columns:1fr}.panel{padding:16px}h1{font-size:26px}}
 </style>
-<aside><strong><b>∞</b> EverThread</strong><small>记忆空间</small><nav></nav><button id=add>＋ 新建空间</button></aside>
-<main><header><small>● 本地存储　 /　记忆工作台</small><button id=copy>复制当前筛选</button></header>
-<h1></h1><section><textarea placeholder="记下对话片段、决定或下一步计划…"></textarea><footer><select id=dest></select><button class=go id=save>保存记忆 ↵</button></footer></section>
-<div id=status role=status></div><input id=search placeholder="搜索当前空间的记忆…"><div id=feed></div></main>
-<dialog><h2>新建记忆空间</h2><input id=name placeholder="项目名，如：桌面宠物"><input id=tags placeholder="关键词，如：桌宠、小家伙（逗号分隔）"><p>只命中一个项目时自动归类，否则进入待整理。</p><footer><button id=cancel>取消</button><button class=go id=create>创建空间</button></footer></dialog>
+<aside>
+<button id="add">＋ 新建会话</button>
+<div class="brand"><svg viewBox="0 0 48 30" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M24 15C15-2 3 3 3 15s12 17 21 0S45-1 45 15s-12 14-18 5"/></svg>EverThread</div>
+<nav id="common"></nav><small class="caption">我的会话</small><nav id="spaces"></nav>
+<div class="base">●　仅存本机　 ·　 v0.2.0</div>
+</aside>
+<main>
+<header class="top"><small>工作台　 /　 记忆管理</small><button id="copy" class="ghost">复制筛选原文</button></header>
+<header class="title"><h1>全部记忆</h1><small id="total"></small></header>
+<div id="intro" hidden>
+<svg viewBox="0 0 350 220" fill="none" stroke-width="3">
+<path stroke="#88b89e" d="M10 211Q80 179 88 107C102-6 253 30 215 111S121 132 151 82Q174 39 343 60"/>
+<path stroke="#41947a" d="M43 245Q15 136 149 147C350 162 282-25 208 76S276 219 373 142"/>
+<path stroke="#d5a360" d="M90 238Q91 175 169 174T267 105T365 42"/>
+<circle cx="89" cy="102" r="8" fill="#6fa888"/><circle cx="264" cy="114" r="8" fill="#e5a65a"/><circle cx="152" cy="147" r="8" fill="#25614f"/>
+</svg>
+<h2>不同的会话，不同的相处方式</h2>
+<p>给每段会话设置独立的性格和记忆预算。选个起点，试试你的第一段会话。</p>
+<div class="row"><button data-style="开发搭档">⌘　开发搭档</button><button data-style="耐心老师">◇　耐心老师</button><button data-style="倾听者">♡　倾听者</button></div>
+</div>
+<div class="layout full">
+<div>
+<section id="compose" class="panel">
+<textarea id="draft" aria-label="记忆内容" placeholder="记下对话片段、决定或下一步计划…" rows="3"></textarea>
+<footer><select id="dest" aria-label="保存位置"></select><button class="go" id="save">保存记忆</button></footer>
+</section>
+<input type="search" id="search" placeholder="搜索记忆原文…" aria-label="搜索记忆原文">
+<div id="feed"></div>
+</div>
+<div id="side" hidden>
+<section class="panel">
+<header><h2>会话性格</h2><button class="ghost" id="edit">个性化</button></header>
+<div class="person"><div id="symbol">✧</div><div><h3 id="persona"></h3><p id="nickname" class="hint"></p></div></div>
+<p id="traits" class="hint"></p>
+</section>
+<section class="panel">
+<h2>上下文压缩</h2>
+<p id="stats"></p><meter id="meter" min="0"></meter>
+<p id="usage" class="hint"></p>
+<p class="hint">按字符计算，包含性格。优先保留置顶、决策和待办，不改动原文。</p>
+<button class="go" id="preview">预览上下文 →</button>
+</section>
+</div>
+</div>
+</main>
+<div id="status" role="status"></div>
+<dialog id="new">
+<h2>新建会话</h2>
+<label>会话名称<input maxlength="50" id="name" placeholder="如：桌面宠物 · 开发"></label>
+<label>自动分类关键词<input id="tags" placeholder="如：桌宠，小家伙"></label>
+<small>仅命中一段会话才自动归类，否则进入待整理。</small>
+<label>初始性格<select id="initial"></select></label>
+<p class="error"></p>
+<footer><button class="cancel">取消</button><button class="go" id="create">创建会话</button></footer>
+</dialog>
+<dialog id="settings">
+<h2>个性化</h2><small id="scope"></small>
+<label>怎么称呼我<input id="nick" maxlength="30" placeholder="留空则不指定"></label>
+<label>交流风格<select id="style"></select></label>
+<p id="description" class="hint"></p>
+<label>性格补充<textarea id="voice" maxlength="240" rows="2" placeholder="如：像一起写代码的朋友，直率但不挖苦"></textarea></label>
+<label>我的偏好<textarea id="prefs" maxlength="240" rows="2" placeholder="如：我是新手，每次只讲一步，用中文"></textarea></label>
+<label>上下文预算（字符）<input id="budget" type="number" min="256" max="16000" step="1"></label>
+<p class="error"></p>
+<footer><button id="reset" class="ghost">恢复默认值</button><div><button class="cancel">取消</button> <button class="go" id="apply">保存设置</button></div></footer>
+</dialog>
+<dialog id="package">
+<h2>上下文预览</h2>
+<p id="source" class="hint"></p>
+<label>本次重点（可选）<input type="search" id="focus" placeholder="输入关键词，多个用空格分隔"></label>
+<p id="count"></p><div id="output"></div>
+<small>省略号表示长句可能被截断。复制前请核对，原文仍保存在本地。</small>
+<p class="error"></p>
+<footer><button class="cancel">关闭</button><button class="go" id="packCopy">复制给 Agent</button></footer>
+</dialog>
 <script>
-const $=s=>document.querySelector(s), el=(tag,t)=>{let n=document.createElement(tag);n.textContent=t;return n}
-let data,current='',visible=[]
-async function api(op,args={}){
- const r=await fetch('/',{method:'POST',headers:{'X-Key':'__KEY__'},body:JSON.stringify({op,...args})})
- const d=await r.json();if(d.error)throw Error(d.error);return d
+const $ = s => document.querySelector(s)
+function el(tag, text) {
+  const node = document.createElement(tag)
+  node.textContent = text
+  return node
 }
-window.onunhandledrejection=e=>$('#status').textContent=e.reason.message
-function options(s,v,auto=false){
- s.replaceChildren();if(auto)s.add(new Option('自动归类',''))
- for(const k of Object.keys(data.projects))s.add(new Option(k,k))
- s.value=v
+let data, current = '', profile, visible = [], generation = 0, previewID = 0, timer
+const drafts = new Map()
+function tell(message) {
+  clearTimeout(timer)
+  $('#status').textContent = message
+  timer = setTimeout(() => $('#status').textContent = '', 3300)
 }
-async function refresh(reset=false){
- data=await api('list')
- $('nav').replaceChildren()
- for(const k of ['',...Object.keys(data.projects)]){
- const b=el('button',k||'全部记忆');b.append(el('span',data.notes.filter(x=>!k||x.project===k).length))
- if(current===k)b.className='active'
- b.onclick=()=>{current=k;$('#search').value='';refresh(true)}
- $('nav').append(b)
- }
- $('h1').textContent=current||'全部记忆'
- options($('#dest'),reset?current:$('#dest').value,true);render()
+async function api(op, args={}) {
+  const r = await fetch('/', {method:'POST',headers:{'X-Key':'__KEY__'},body:JSON.stringify({op,...args})})
+  if (!r.ok) throw Error('请刷新工作台后重试')
+  const d = await r.json()
+  if (d.error) throw Error(d.error)
+  return d
 }
-function render(){
- const f=$('#feed');f.replaceChildren()
- visible=data.notes.filter(x=>(!current||x.project===current)&&x.body.toLowerCase().includes($('#search').value.toLowerCase()))
- if(!visible.length){let empty=el('div',$('#search').value?'没有匹配的记忆':'这里还没有记忆。新建空间并设置关键词，或直接保存第一段对话。');empty.id='empty';f.append(empty)}
- for(const x of visible){
- const a=el('article',''),h=el('header',''),bar=el('footer',''),s=el('select',''),del=el('button','删除')
- h.append(el('em',x.project),el('time',x.stamp));options(s,x.project);s.title='移动到其他空间'
- s.onchange=async()=>{await api('move',{id:x.id,project:s.value});refresh()}
- del.onclick=async()=>{if(confirm('永久删除这条记忆？')){await api('delete',{id:x.id});refresh()}}
- bar.append(s,del);a.append(h,el('p',x.body),bar);f.append(a)
- }
+window.onunhandledrejection = e => {
+  const box = $('dialog[open] .error')
+  if (box) box.textContent = e.reason.message
+  else tell(e.reason.message)
 }
-$('#add').onclick=()=>$('dialog').showModal()
-$('#cancel').onclick=()=>$('dialog').close()
+function options(s, v, auto=false) {
+  s.replaceChildren()
+  if (auto) s.add(new Option('自动归类',''))
+  for (const k of Object.keys(data.projects)) s.add(new Option(k,k))
+  s.value = v
+}
+function personal(k) {return k && !data.system.includes(k)}
+function switchTo(k) {
+  drafts.set(current,$('#draft').value)
+  current = k
+  $('#draft').value = drafts.get(k) || ''
+  $('#search').value = ''
+  refresh(true)
+}
+async function refresh(reset=false) {
+  const id = ++generation, k = current
+  $('#side').hidden = true
+  $('.layout').classList.add('full')
+  $('#feed').replaceChildren()
+  $('#intro').hidden=true
+  $('h1').textContent = k || '全部记忆'
+  $('#save').disabled = $('#copy').disabled = $('#add').disabled = true
+  const next = await api('list')
+  if (id!==generation) return
+  data = next
+  $('#spaces').replaceChildren()
+  $('#common').replaceChildren()
+  for (const name of ['',...Object.keys(data.projects)]) {
+    const b = el('button','')
+    const marker = !name?'▦':name==='待整理'?'◷':name==='全局偏好'?'◎':'#'
+    b.append(el('i',marker),el('span',name||'全部记忆'),
+      el('small',data.notes.filter(x=>!name||x.project===name).length))
+    if (k===name) b.className='active'
+    b.onclick = () => switchTo(name)
+    $(personal(name)?'#spaces':'#common').append(b)
+  }
+  $('#intro').hidden = !!k || !!$('#spaces').childElementCount
+  options($('#dest'),reset?k:$('#dest').value,true)
+  $('#save').disabled = $('#copy').disabled = $('#add').disabled = false
+  render()
+  if (!personal(k)) return
+  const [settings, summary] = await Promise.all([api('profile',{project:k}),api('context',{project:k})])
+  if (id!==generation) return
+  profile = settings
+  $('#side').hidden = false
+  $('.layout').classList.remove('full')
+  $('#persona').textContent = profile.style
+  $('#nickname').textContent = profile.nickname?'称呼我：'+profile.nickname:'未指定称呼'
+  $('#traits').textContent = [data.styles[profile.style],profile.voice,profile.preferences].filter(Boolean).join('\n') || '可在个性化中描述你喜欢的交流方式。'
+  $('#stats').textContent = '原文 '+summary.original+' 字 → 输出 '+summary.chars+' 字'
+  $('#meter').max = summary.budget
+  $('#meter').value = summary.chars
+  $('#usage').textContent = '已用 '+summary.chars+' / '+summary.budget+' 字 · 选取 '+summary.used+' / '+summary.total+' 条'
+}
+function render() {
+  const f = $('#feed')
+  f.replaceChildren()
+  visible = data.notes.filter(x=>(!current||x.project===current)&&x.body.toLowerCase().includes($('#search').value.toLowerCase()))
+  $('#total').textContent = visible.length+' 条记忆'
+  if (!visible.length) {
+    const empty = el('div',$('#search').value?'没有匹配的记忆':'还没有记忆，试着保存第一段对话吧。')
+    empty.className = 'empty'
+    f.append(empty)
+  }
+  for (const x of visible) {
+    const a=el('article',''),h=el('header',''),bar=el('footer',''),s=el('select',''),del=el('button','删除')
+    h.append(el('em',x.project),el('time','#'+x.id+'　'+x.stamp))
+    options(s,x.project)
+    s.title='移动到其他会话'
+    s.onchange=async()=>{await api('move',{id:x.id,project:s.value});refresh()}
+    del.onclick=async()=>{if(confirm('永久删除这条记忆？')){await api('delete',{id:x.id});refresh()}}
+    bar.append(s)
+    if (personal(x.project)) {
+      const pin=el('button',x.pinned?'★ 已置顶':'☆ 置顶')
+      pin.className=x.pinned?'pin':'ghost'
+      pin.onclick=async()=>{await api('pin',{id:x.id,project:x.project,pinned:!x.pinned});refresh()}
+      bar.append(pin)
+    }
+    bar.append(del)
+    a.append(h,el('p',x.body),bar)
+    f.append(a)
+  }
+}
+function styleChoices(select, value) {
+  select.replaceChildren()
+  for (const k of Object.keys(data.styles)) select.add(new Option(k,k))
+  select.value = value
+}
+function createDialog(value='自然') {
+  styleChoices($('#initial'),value)
+  $('#new .error').textContent=''
+  $('#new').showModal()
+}
+$('#add').onclick=()=>createDialog()
+document.querySelectorAll('[data-style]').forEach(b=>b.onclick=()=>createDialog(b.dataset.style))
+document.querySelectorAll('.cancel').forEach(b=>b.onclick=()=>b.closest('dialog').close())
 $('#create').onclick=async()=>{
- try{let d=await api('create',{project:$('#name').value,tags:$('#tags').value});current=d.project;$('dialog').close();$('#name').value=$('#tags').value=$('#search').value='';refresh(true)}catch(e){alert(e.message)}
+  const d=await api('create',{project:$('#name').value,tags:$('#tags').value,style:$('#initial').value})
+  $('#new').close()
+  $('#name').value=$('#tags').value=''
+  switchTo(d.project)
 }
 $('#save').onclick=async()=>{
- const d=await api('save',{project:$('#dest').value,body:$('textarea').value})
- $('textarea').value='';$('#status').textContent='已保存到 · '+d.project;refresh()
+  const k=current, body=$('#draft').value
+  const d=await api('save',{project:$('#dest').value,body})
+  if (current===k && $('#draft').value===body) $('#draft').value=''
+  if (drafts.get(k)===body) drafts.delete(k)
+  tell('已保存到 · '+d.project)
+  refresh()
 }
-$('#search').oninput=render
+$('#search').oninput=()=>{if(data)render()}
 $('#copy').onclick=async()=>{
- if(!visible.length)return
- await navigator.clipboard.writeText(visible.map(x=>'['+x.project+'] '+x.body).join('\n'))
- $('#status').textContent='已复制 '+visible.length+' 条记忆，可粘贴给 Agent'
+  if(!visible.length)return tell('没有可复制的记忆')
+  if(!current && !confirm('将复制所有匹配的会话原文，可能包含不同项目的内容。继续？'))return
+  await navigator.clipboard.writeText(visible.map(x=>'['+x.project+'] '+x.body).join('\n'))
+  tell('已复制 '+visible.length+' 条原文')
+}
+function fill(p) {
+  $('#settings .error').textContent=''
+  styleChoices($('#style'),p.style)
+  $('#nick').value=p.nickname
+  $('#voice').value=p.voice
+  $('#prefs').value=p.preferences
+  $('#budget').value=p.budget
+  $('#style').onchange()
+}
+$('#style').onchange=()=>$('#description').textContent=data.styles[$('#style').value]
+$('#edit').onclick=()=>{
+  $('#scope').textContent='仅应用于「'+current+'」，不影响其他会话'
+  fill(profile)
+  $('#settings').showModal()
+}
+$('#reset').onclick=()=>fill(data.defaults)
+$('#apply').onclick=async()=>{
+  await api('profile',{project:current,settings:{
+    style:$('#style').value,nickname:$('#nick').value,voice:$('#voice').value,
+    preferences:$('#prefs').value,budget:Number($('#budget').value)
+  }})
+  $('#settings').close()
+  tell('已保存本会话的个性化设置')
+  refresh()
+}
+async function preview() {
+  const id=++previewID
+  $('#packCopy').disabled=true
+  $('#output').textContent=''
+  const d=await api('context',{project:current,focus:$('#focus').value})
+  if(id!==previewID)return
+  $('#count').textContent='原文 '+d.original+' 字 → 含设定 '+d.chars+' 字 · 选取 '+d.used+' / '+d.total+' 条'
+  $('#output').textContent=d.text
+  $('#packCopy').disabled=false
+}
+$('#preview').onclick=()=>{
+  $('#focus').value=''
+  $('#source').textContent='仅引用「'+current+'」的记忆，不受列表搜索影响。'
+  $('#package .error').textContent=''
+  $('#package').showModal()
+  preview()
+}
+$('#focus').oninput=preview
+$('#packCopy').onclick=async()=>{
+  await navigator.clipboard.writeText($('#output').textContent)
+  $('#package').close()
+  tell('上下文已复制，可粘贴给 Agent')
 }
 refresh(true)
-</script></html>
+</script>
+</html>

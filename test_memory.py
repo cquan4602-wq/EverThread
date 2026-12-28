@@ -34,3 +34,83 @@ class Test(unittest.TestCase):
                     self.assertIn("网站",json.load(r)["projects"])
             finally:
                 server.shutdown()
+
+    def test_profiles_and_scope(self):
+        et.run("profile",project="宠物",settings={"style":"倾听者","nickname":"小叶","voice":"用短句","preferences":"不要表情"})
+        et.run("profile",project="宠物",settings={"budget":512})
+        for project in ("宠物","网站","全局偏好","待整理"):
+            et.run("save",project=project,body=project+"样例")
+        text=et.run("context",project="宠物")["text"]
+        for expected in ("先听我说完","小叶","短句","不要表情","宠物样例"):
+            self.assertIn(expected,text)
+        for forbidden in ("网站样例","全局偏好样例","待整理样例"):
+            self.assertNotIn(forbidden,text)
+        self.assertEqual(et.run("profile",project="网站"),et.DEFAULT)
+        self.assertNotIn("小叶",et.run("context",project="网站")["text"])
+        for project in ("全局偏好","待整理","","缺失"):
+            with self.assertRaises(ValueError):
+                et.run("context",project=project)
+
+    def test_no_destructive_compression(self):
+        et.run("save",project="网站",body="决定使用蓝色。"*100+"下一步：确认按钮。")
+        original=et.run("recall",project="网站")
+        result=et.run("context",project="网站",budget=256)
+        self.assertEqual(result["text"].count("决定使用蓝色。"),1)
+        self.assertIn("下一步",result["text"])
+        self.assertLess(result["chars"],result["original"])
+        self.assertEqual(original,et.run("recall",project="网站"))
+        self.assertEqual(et.run("profile",project="网站")["budget"],1200)
+
+    def test_focus_and_hard_cap(self):
+        et.run("save",project="网站",body="字"*700+"焦点片段"+"🌱"*900)
+        et.run("save",project="网站",body="近期内容"*200)
+        result=et.run("context",project="网站",focus="焦点",budget=256)
+        self.assertIn("焦点片段",result["text"])
+        self.assertEqual(result["chars"],len(result["text"]))
+        self.assertLessEqual(result["chars"],256)
+        self.assertEqual(result["clipped"],1)
+
+    def test_pin_and_move(self):
+        et.run("save",project="宠物",body="旧版重要约定。")
+        et.run("pin",project="宠物",id=1,pinned=True)
+        et.run("save",project="宠物",body="旧版重要约定。"+"新消息"*300)
+        text=et.run("context",project="宠物",focus="新消息",budget=256)["text"]
+        self.assertIn("#1 旧版重要约定。",text)
+        et.run("move",project="网站",id=1)
+        self.assertFalse(et.run()["notes"][-1]["pinned"])
+
+    def test_invalid_profile_atomic(self):
+        before=et.run("profile",project="网站")
+        for change in ({"budget":255},{"budget":16001},{"style":"未知"},
+                       {"budget":256,"voice":"哈"*235}):
+            with self.assertRaises(ValueError):
+                et.run("profile",project="网站",settings=change)
+            self.assertEqual(before,et.run("profile",project="网站"))
+
+    def test_existing_database(self):
+        with tempfile.TemporaryDirectory() as folder:
+            previous=et.HOME
+            self.addCleanup(setattr,et,"HOME",previous)
+            et.HOME=et.Path(folder)
+            db=et.sqlite3.connect(et.HOME/"memory.db")
+            db.executescript("""
+                CREATE TABLE projects(name TEXT PRIMARY KEY, tags TEXT);
+                CREATE TABLE notes(id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project TEXT, body TEXT, stamp TEXT);
+                INSERT INTO projects VALUES('旧会话','旧项目');
+                INSERT INTO notes VALUES(12,'旧会话','原来的决定','2026-01-01');
+            """)
+            db.close()
+            self.assertIn("#12 原来的决定",et.run("context",project="旧会话")["text"])
+            self.assertEqual(et.run("profile",project="旧会话"),et.DEFAULT)
+
+    def test_cli(self):
+        import subprocess, os, sys
+        def cli(*args):
+            return subprocess.check_output([sys.executable,et.__file__,*args],
+                env={**os.environ,"EVERTHREAD_HOME":str(et.HOME),"PYTHONUTF8":"1"}).decode("utf8")
+        cli("profile","--project","网站","--style","耐心老师","--nickname","阿明")
+        out=cli("context","--project","网站","--plain")
+        self.assertIn("阿明",out)
+        self.assertIn("例子",out)
+        self.assertEqual(out,et.run("context",project="网站")["text"])
