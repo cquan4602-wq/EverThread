@@ -26,12 +26,13 @@ FIELDS = {
     "端口": "服务端口|端口号|端口",
     "框架": "前端框架|后端框架|开发框架",
 }
+FROM_VALUE=re.compile(r"("+ "|".join(FIELDS.values()) +r")\s*从[^，,。；;]{1,15}?(?=改成|改为|换成|换为|改用|调整为)")
 SCOPE=re.compile(r"深色模式|浅色模式|夜间模式|日间模式|生产环境|测试环境|开发环境|移动端|桌面端|安卓端|iOS端|首页|详情页|封面|登录页")
 VALUE=re.compile(r"^\s*(?:现在|最终|以后|统一|还是|就|先|确定|决定|从[^，。；]{1,15}?)?\s*"
                  r"(?:改成|改为|换成|换为|改用|设为|定为|调整为|设置为|确定为|使用|采用|选用|选择|默认|就是|用|为|是|[:：=])\s*"
                  r"([^，,。！？；;\n]{1,42})[，,。！？；;\n]?$")
 TENTATIVE=re.compile(r"未决定|未确认|还没确认|先不改|不改成|不改为|之前|曾经|假设|推测|假设|可能|大概|也许|猜|似乎|建议|考虑|要不|要不要|是否|如果|假如|例如|比如|备选|试试|或许|\?|？|吗[。！]?$|未确定|待确认|还没定|暂定|不确定|好像|据说|maybe|perhaps",re.I)
-REVISION=re.compile(r"决定|确定|确认|最终|改成|改为|改用|换成|换为|调整为|纠正|更正|以后|定为|以此为准|不再")
+REVISION=re.compile(r"还是用|还是选|决定|确定|确认|最终|改成|改为|改用|换成|换为|调整为|纠正|更正|以后|定为|以此为准|不再")
 SPLIT=re.compile(r"\n+|(?<=[。！？；])|(?<=[.!?])\s+")
 NEGATIVE=re.compile(r"禁止|不得|不许|必须|不要|不能|仅限|不允许|只能|严禁")
 LABELS={"user":"用户原话","agent":"助手回复","manual":"手动记录","legacy":"历史记录"}
@@ -83,7 +84,8 @@ def field_of(sentence):
     v=re.sub(r"[\s。；！]+$","",value[1]).casefold()
     if not v or re.search("或者|还是|还是用|不变|不确定|暂时|不知道|什么|不再|原来|之前",v):
         return None
-    return label,v
+    v=re.sub(r"(?:吧|呀|啦|呢|啊|哦|嘛|哈|~|～)+$","",v).strip() or v
+    return (label,v) if v else None
 
 
 def source(row):
@@ -111,6 +113,18 @@ class Selection(list):
         self.receipt=[]
 
 
+CLAUSE=re.compile(r"[,，]\s*(?=禁止|不得|不许|必须|不要|不能|仅限|不允许|只能|严禁|另一个要求|主题色|背景色|按钮颜色|导出格式|下一步[：:])")
+
+
+def sentences(body):
+    for sentence in SPLIT.split(body):
+        # Splitting "如果重做，主题色改为…" would drop its condition.
+        if TENTATIVE.search(sentence):
+            yield sentence
+        else:
+            yield from CLAUSE.split(sentence)
+
+
 def decide(rows,focus="",sleep=True,current=""):
     """Build the effective projection. Raw notes and history are never rewritten."""
     now=datetime.now()
@@ -122,7 +136,7 @@ def decide(rows,focus="",sleep=True,current=""):
     out.original=sum(len(r['body']) for r in rows)
     if current:
         # Shadow old matching settings before the new user instruction is persisted.
-        for s in SPLIT.split(current):
+        for s in sentences(current):
             slot=field_of(s)
             if slot and not TENTATIVE.search(s) and REVISION.search(s):
                 choices[slot[0]].append(((float("inf"),0,0),slot[1],True,None))
@@ -137,9 +151,7 @@ def decide(rows,focus="",sleep=True,current=""):
             r.update(state="助手转述",reason="只作参考，没有独立核实")
         body=r["body"]
         pieces=[]
-        for i,raw in enumerate(SPLIT.split(re.sub(
-                r"[,，]\s*(?=禁止|不得|不许|必须|不要|不能|仅限|不允许|只能|严禁|另一个要求|主题色|背景色|按钮颜色|导出格式|下一步[：:])",
-                "。",body))):
+        for i,raw in enumerate(sentences(body)):
             s=raw.strip()
             if not s:
                 continue
@@ -206,6 +218,10 @@ def decide(rows,focus="",sleep=True,current=""):
                 if agent and (r["kind"] in ("验证记录","项目决定","有效做法","需求与限制")
                               or NEGATIVE.search(s) or re.search(r"已验证|已确认|已实测|通过|成功|确定",s)):
                     s="【助手未核】"+s
+                if slot and not uncertain:
+                    # In "from X to Y", retain only Y in the effective excerpt.
+                    # The receipt and raw note still have the exact historical wording.
+                    s=FROM_VALUE.sub(r"\1",s,count=1)
                 kept.append(s)
             if rejected:
                 state,reason=rejected[0]

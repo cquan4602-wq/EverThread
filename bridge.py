@@ -34,6 +34,24 @@ NEW = re.compile(r"(?:新建|创建|新开|做|开发|写|搭建)(?:个|一个|�
 FOLLOW = re.compile(r"^(?:嗯|对|是的|就这样|好|可以|再|那|继续|接着|改|把|用|让|给它|它|这个|上次|刚才|下一步|试试|"
                     r"还是|帮我改|能不能|怎么|为什么|go on\b|continue\b|yes\b|also\b|make it\b)", re.I)
 BREAK = re.compile(r"换个话题|聊点别的|另一个项目|先不聊|先不做|说点别的|顺便问|new topic",re.I)
+# A brief aside should neither borrow the project's context nor erase the
+# last unambiguous thread. Explicit breaks and ambiguous project names still reset it.
+ASIDE = re.compile(
+    r"^[好嗯那啊呀诶哎行哦对哈~～，,\s]*(?:"
+    r"(?:我|咱们?)?(?:有点困[，,]?|累了[，,]?|要|得|先|去|准备|打算|下楼|马上|该){0,5}"
+    r"(?:上课|下课|放学|睡觉|睡一觉|吃饭|吃午饭|吃晚饭|吃早饭|休息|出门|上班|下班)|"
+    r"(?:这个|这周|今天|明天|今晚|周末|中午|早上|晚上).{0,12}(?:天气|周末|打算去|吃|上课|好困|下雨)|"
+    r"(?:ciallo|早安|晚安|早上好|谢谢你?|哈哈哈+)[！!。~～呀啦\s]*$)", re.I)
+RESUME = re.compile(
+    r"^(?:(?:好[的啦了]?|那|嗯|行|我?回来[了啦]?|下课[了啦]?|咱们?|我们)[，,。!！～~\s]*)*"
+    r"(?:继续|接着(?:做|弄|来|聊)|刚才说到哪|刚刚说到哪)")
+PAUSE_PROJECT = re.compile(
+    r"^(?:那|我们|咱们|好[的吧]?[,，]?)?\s*(?:先不(?:聊|做|管)|先放(?:下|放)|暂时不(?:聊|做)|先搁置)"
+    r"([^，,。；;!?！？]+)(?:[，,。；;!?！？]+\s*(.*))?$",re.S)
+SWITCH = re.compile(r"^(?:再|先|我们|咱们)?(?:回到|切回|切到|继续做|接着做|说回|聊聊|看看)")
+SETTING = re.compile(
+    r"^(?:(?:诶|嗯|哎|对了|那|算了|还是|我想了想|想了想|我改主意了|帮我|把|那个|这个|我们|就)[，,。…！!~～\s]*)*"
+    r"(?:决定[：:]|主题色|主色|背景色|导出格式|单批上限|端口|默认语言|数据库|按钮颜色|前端框架|后端框架)")
 ALIASES = {"桌面宠物": ("桌宠","小家伙"), "个人网站": ("个人主页","个人站点"),
            "音乐播放器": ("播放列表","播放器"), "学习Python": ("Python入门",)}
 NOISE = {"项目","功能","代码","测试","这个","开发","一个","聊天","插件","软件","帮我","继续","工具","页面","用户","需要","我们","一下","可以","一下吧","修改","东西","程序","问题","文件","新的","界面","优化","之前","还有","现在","上次","运行","样式","安装","设计","标题","文字","语言","设置","之前的","内容","一下子","刚才"}
@@ -62,8 +80,7 @@ def read_options(db):
     values=dict(db.execute("SELECT key,value FROM et_options"))
     return {k:bool(values.get(k,default)) for k,default in OPTIONS.items()}
 
-def choose(db, text, previous, settings):
-    names = {n:t for n,t in db.execute("SELECT name,tags FROM projects") if n not in SYSTEM_SPACES}
+def mentioned(names,text):
     folded = text.casefold()
     matches=[]
     for name,tags in names.items():
@@ -71,6 +88,12 @@ def choose(db, text, previous, settings):
         if any(len(s)>=2 and (s.casefold() in folded if not s.isascii() else
                re.search(r"(?<![a-z0-9])"+re.escape(s.casefold())+r"(?![a-z0-9])",folded)) for s in labels):
             matches.append(name)
+    return matches
+
+
+def choose(db, text, previous, settings):
+    names = {n:t for n,t in db.execute("SELECT name,tags FROM projects") if n not in SYSTEM_SPACES}
+    matches=mentioned(names,text)
     if matches:
         return (matches[0],"match") if len(matches)==1 else ("","ambiguous")
     named=NAMED.search(text[:100])
@@ -91,9 +114,13 @@ def choose(db, text, previous, settings):
                      re.search(r"网站|网页|博客|宠物|桌宠|工具箱|助手|日历|番茄钟|记账本|游戏|播放器|应用|软件|机器人|管理器|插件|系统|app$",title,re.I))):
             db.execute("INSERT OR IGNORE INTO projects VALUES(?, '')",(title,))
             return title,"new"
-    # A local setting change should not select a different project by its former value.
-    if previous in names and re.match(r"^(?:决定[：:]|主题色|主色|背景色|导出格式|单批上限|端口|默认语言|数据库|按钮颜色)",text):
-        return previous,"follow"
+    if ASIDE.search(text) and not RESUME.search(text) and not re.search(r"项目|进度|决定|改成|改为|禁止|必须|接着|继续",text):
+        return "","aside"
+    if SETTING.search(text) or RESUME.search(text):
+        if previous in names:
+            return previous,"follow"
+        # A generic setting or "continue" isn't evidence of which project to open.
+        return "","none"
     # Compare distinctive words against only a short, local recent window.
     words=terms(text)
     scores={}
@@ -136,7 +163,7 @@ def needs_packet(db,key,project,previous,text,profile,settings,now):
         ORDER BY n.id DESC""",(project,))
     signature=digest((project,profile,settings,[tuple(r) for r in critical]))
     last=db.execute("SELECT * FROM et_sent WHERE client=? AND thread=?",key).fetchone()
-    explicit=TASK.search(text) or DETAIL.search(text) or re.search(
+    explicit=RESUME.search(text) or TASK.search(text) or DETAIL.search(text) or re.search(
         r"主题色|主色|背景色|导出格式|单批上限|端口|默认语言|数据库|按钮颜色|改为|改成|更正|确认|找回|还记得|是什么|是多少|用什么|哪种|上次|之前|回顾|进度|记得|失败|报错|重试|再次|错误|异常|限制|要求|约束|方案|原因|经验|[A-Za-z]+[0-9]{3}",text)
     if (settings["adaptive"] and not explicit and previous==project and last
             and last["signature"]==signature and last["skips"]<11):
@@ -176,11 +203,24 @@ def bridge(db, client, event):
     if record:
         return ""
     text=(event.get("prompt") or "").strip()
-    db.execute("DELETE FROM et_active WHERE client=? AND thread=?",key[:2])
     db.execute("DELETE FROM et_choice WHERE expires<? OR (client=? AND thread=?)",(now,*key[:2]))
+    clear="DELETE FROM et_active WHERE client=? AND thread=?"
     if not text or len(text)>8000 or PRIVATE.search(text):
+        db.execute(clear,key[:2])
         return ""
+    paused=PAUSE_PROJECT.match(text)
+    if paused:
+        target=paused[2] or ""
+        names={n:t for n,t in db.execute("SELECT name,tags FROM projects") if n not in SYSTEM_SPACES}
+        if SWITCH.match(target) and len(mentioned(names,target))==1:
+            # Don't save the abandoned project's name in the destination.
+            text=target
+        else:
+            db.execute(clear,key[:2])
+            return PLAIN if settings["recall"] else ""
     p,reason=choose(db,text,previous,settings)
+    if reason!="aside":
+        db.execute(clear,key[:2])
     db.execute("INSERT OR REPLACE INTO et_status VALUES(?,?,?)",(client,p,now))
     if settings["recall"] and reason=="reference":
         recent=[r[0] for r in db.execute("""SELECT project FROM et_turn WHERE client=? AND thread=?

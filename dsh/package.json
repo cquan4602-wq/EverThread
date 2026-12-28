@@ -1,6 +1,6 @@
 {
   "name": "dsh-everthread",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "type": "module",
   "main": "index.js",
   "exports": {".":"./index.js","./cordis.patch.yml":"./cordis.patch.yml","./package.json":"./package.json"},
