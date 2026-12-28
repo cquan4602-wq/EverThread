@@ -89,6 +89,19 @@ python everthread.py context --project "桌宠开发" --focus "动画" --plain
 
 context 省略 --plain 返回 JSON 统计；--budget 仅临时覆盖预算。profile 只传会话名可查看设置，带字段只更新指定值。recall 返回最近 8 条原文，可用 --body 筛选。save 省略 --project 即自动归类。命令行参数可能进入终端历史，请勿写入密码或密钥。外部修改后刷新页面查看。
 
+### 只读自检与在线备份
+
+```sh
+python everthread.py doctor                              # 紧凑中文摘要（只读）
+python everthread.py doctor --json                       # 完整 JSON，供脚本或审查使用
+python everthread.py backup --out backups/               # 目录：生成 memory-backup-YYYYMMDD-HHMMSS.db
+python everthread.py backup --out backups/manual.db      # 文件：已存在则拒绝覆盖
+```
+
+- `doctor` 只读：数据库不存在时不创建目录或文件；打开已有库使用只读 URI（`mode=ro`），不切 WAL、不建表、不写入。它检查运行环境、数据库设置与各表行数（不读取 `notes.body`）、`~/.everthread/connector-0.6` 与当前源码目录 10 个接入文件的 SHA-256（`match` / `outdated` / `missing`）、暂停与开关状态、客户端最近事件时间，以及最近 10 条诊断轨迹和近 200 条按结果汇总。输出不含记忆正文、凭据或完整 session/turn id。
+- 诊断轨迹 `et_trace` 只记元信息：时间、客户端、`digest(sid)`、事件、结果码、命中项目、路由原因、包字符数与耗时；不记 `prompt`、`reply`、正则命中文本或原始 session/turn id，只保留最近 200 条。缺少该表的旧库会在下一次正常写入或升级时原地补建，旧记录不改写。
+- `backup` 使用 SQLite 原生在线备份，WAL 正在读写时也能得到一致的已提交快照；产物是单个自包含 `.db`，完成后执行 `PRAGMA integrity_check`，不为 `ok` 就删除坏文件并报错。`--out` 是已存在目录时自动生成带时间戳的文件名；是已存在文件时拒绝覆盖。源 `memory.db` 不存在时直接报错，不创建空备份。恢复前先关闭工作台和客户端。
+
 ## 升级与开发
 
 ### 升级与切换连接器（含备份和回滚）

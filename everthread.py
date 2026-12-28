@@ -1,14 +1,18 @@
 import json, os, re, sys, sqlite3, webbrowser, secrets
+import hashlib, platform, shutil, subprocess
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 import bridge, memory, ledger
 from context_engine import DEFAULT, STYLES, SYSTEM_SPACES, compact, validate, header
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HOME = Path(os.getenv("EVERTHREAD_HOME") or Path.home()/".everthread")
 DB_TIMEOUT = 10
+SCHEMA_VERSION = 2
 
 
-def connect_db(timeout=None):
+def connect_db(timeout=None, home=None):
     """Open memory.db with settings that tolerate concurrent hook processes.
 
     WAL lets a hook write while the panel (or another hook) is reading. WAL is
@@ -17,14 +21,18 @@ def connect_db(timeout=None):
     finish instead of failing immediately with "database is locked".
     """
     wait = DB_TIMEOUT if timeout is None else timeout
-    HOME.mkdir(exist_ok=True, parents=True)
-    db = sqlite3.connect(HOME/"memory.db", timeout=wait)
+    base = HOME if home is None else Path(home)
+    base.mkdir(exist_ok=True, parents=True)
+    db = sqlite3.connect(base/"memory.db", timeout=wait)
     try:
         db.row_factory = sqlite3.Row
         db.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
         try:
-            row = db.execute("PRAGMA journal_mode=WAL").fetchone()
+            row = db.execute("PRAGMA journal_mode").fetchone()
             mode = (row[0] if row else "").lower()
+            if mode != "wal":
+                row = db.execute("PRAGMA journal_mode=WAL").fetchone()
+                mode = (row[0] if row else "").lower()
         except sqlite3.OperationalError:
             # 升级时若旧进程恰好占着锁，先沿用当前模式；下次连接会再尝试切 WAL。
             # 未确认处于 WAL 时保持默认的 synchronous=FULL，避免回滚模式下掉电损库。
@@ -49,7 +57,7 @@ INSERT OR IGNORE INTO projects VALUES('待整理',''),('全局偏好','');
 REQUIRED_TABLES = frozenset({
     "projects", "notes", "profiles", "pins",
     "et_sent", "et_active", "et_turn", "et_status", "et_choice", "et_options",
-    "et_source", "et_review", "et_labels",
+    "et_source", "et_review", "et_labels", "et_trace",
 })
 
 
@@ -119,6 +127,8 @@ def run(op="list", **d):
         with db:
             if not _schema_ready(db):
                 db.executescript(SCHEMA)
+                if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+                    db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             db.execute("BEGIN IMMEDIATE")
             if op=="pick":
                 selected=bridge.pick(db,d["code"],d["number"])
@@ -219,6 +229,275 @@ def run(op="list", **d):
     finally:
         db.close()
 
+
+CONNECTOR_FILES = (
+    "bridge.py", "ledger.py", "memory.py", "context_engine.py", "everthread.py",
+    "index.html", "connect.py", "dsh/package.json", "dsh/index.js", "dsh/cordis.patch.yml",
+)
+SOURCE_DIR = Path(__file__).resolve().parent
+
+
+def _sha256_file(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _file_size(path):
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return 0
+
+
+def _node_info():
+    exe = shutil.which("node")
+    if not exe:
+        return False, None
+    try:
+        p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
+        version = p.stdout.strip() if p.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    return True, version or None
+
+
+def _table_names(db):
+    try:
+        return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    except sqlite3.Error:
+        return set()
+
+
+def _count_rows(db, tables):
+    counts = {}
+    for name in sorted(tables):
+        if name.startswith("sqlite_"):
+            continue
+        quoted = '"' + name.replace('"', '""') + '"'
+        try:
+            counts[name] = int(db.execute("SELECT COUNT(*) FROM " + quoted).fetchone()[0])
+        except sqlite3.Error:
+            pass
+    return counts
+
+
+def doctor(home=None):
+    """Read-only self check. Never creates directories/tables or switches WAL."""
+    base = Path(home) if home is not None else HOME
+    dbfile = base / "memory.db"
+    node_available, node_version = _node_info()
+    report = {
+        "env": {
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+            "node_available": node_available,
+            "node_version": node_version,
+        },
+        "database": {
+            "exists": dbfile.is_file(),
+            "size_bytes": 0, "wal_bytes": 0, "shm_bytes": 0,
+            "journal_mode": None, "synchronous": None, "user_version": None,
+            "schema_ready": False, "trace_available": False, "counts": {},
+        },
+        "connector": {"connected_json_exists": False, "connector_dir_exists": False, "files": {}},
+        "status": {"paused": False, "settings": {}, "clients": []},
+        "trace": {"available": False, "trace_available": False, "recent": [], "summary": {}},
+    }
+
+    conn_dir = base / "connector-0.6"
+    report["connector"]["connected_json_exists"] = (base / "connected.json").is_file()
+    report["connector"]["connector_dir_exists"] = conn_dir.is_dir()
+    files = {}
+    for rel in CONNECTOR_FILES:
+        src_hash = _sha256_file(SOURCE_DIR / rel)
+        inst_hash = _sha256_file(conn_dir / rel)
+        if inst_hash is None:
+            status = "missing"
+        elif src_hash is not None and inst_hash == src_hash:
+            status = "match"
+        else:
+            status = "outdated"
+        files[rel] = {
+            "status": status,
+            "source": src_hash[:12] if src_hash else None,
+            "installed": inst_hash[:12] if inst_hash else None,
+        }
+    report["connector"]["files"] = files
+
+    if report["database"]["exists"]:
+        report["database"]["size_bytes"] = _file_size(dbfile)
+        report["database"]["wal_bytes"] = _file_size(str(dbfile) + "-wal")
+        report["database"]["shm_bytes"] = _file_size(str(dbfile) + "-shm")
+        uri = "file:" + quote(dbfile.as_posix(), safe="/:") + "?mode=ro"
+        db = None
+        try:
+            db = sqlite3.connect(uri, uri=True)
+            db.row_factory = sqlite3.Row
+            report["database"]["journal_mode"] = str(db.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+            report["database"]["synchronous"] = int(db.execute("PRAGMA synchronous").fetchone()[0])
+            report["database"]["user_version"] = int(db.execute("PRAGMA user_version").fetchone()[0])
+            tables = _table_names(db)
+            trace_available = "et_trace" in tables
+            report["database"]["trace_available"] = trace_available
+            report["trace"]["available"] = trace_available
+            report["trace"]["trace_available"] = trace_available
+            report["database"]["counts"] = _count_rows(db, tables)
+            try:
+                report["database"]["schema_ready"] = bool(_schema_ready(db))
+            except sqlite3.Error:
+                report["database"]["schema_ready"] = False
+            if "et_options" in tables:
+                opts = {}
+                try:
+                    opts = {r[0]: r[1] for r in db.execute("SELECT key,value FROM et_options")}
+                except sqlite3.Error:
+                    opts = {}
+                report["status"]["paused"] = bool(int(opts.get("pause", 0) or 0) == 1)
+                report["status"]["settings"] = {k: bool(opts.get(k, default)) for k, default in bridge.OPTIONS.items()}
+            if "et_status" in tables:
+                try:
+                    report["status"]["clients"] = [dict(x) for x in db.execute(
+                        "SELECT client,project,datetime(seen,'unixepoch','localtime') AS stamp "
+                        "FROM et_status ORDER BY seen DESC")]
+                except sqlite3.Error:
+                    report["status"]["clients"] = []
+            if trace_available:
+                try:
+                    report["trace"]["recent"] = [dict(x) for x in db.execute(
+                        "SELECT ts,client,event,outcome,project,reason,packet_chars,duration_ms "
+                        "FROM et_trace ORDER BY id DESC LIMIT 10")]
+                    summary = {}
+                    for row in db.execute(
+                            "SELECT outcome, COUNT(*) AS n FROM "
+                            "(SELECT outcome FROM et_trace ORDER BY id DESC LIMIT 200) "
+                            "GROUP BY outcome ORDER BY n DESC, outcome"):
+                        summary[str(row[0])] = int(row[1])
+                    report["trace"]["summary"] = summary
+                except sqlite3.Error:
+                    report["trace"]["recent"] = []
+                    report["trace"]["summary"] = {}
+        except sqlite3.Error as exc:
+            report["database"]["error"] = type(exc).__name__
+        finally:
+            if db is not None:
+                db.close()
+    return report
+
+
+def _format_doctor(report):
+    env = report["env"]
+    db = report["database"]
+    conn = report["connector"]
+    status = report["status"]
+    trace = report["trace"]
+    lines = ["EverThread 自检（只读）"]
+    if env.get("node_version"):
+        node = f"Node {env['node_version']}"
+    else:
+        node = "Node 已找到但版本未知" if env.get("node_available") else "Node 不可用"
+    lines.append(f"环境: Python {env['python']} | {env['platform']} | {node}")
+    if not db["exists"]:
+        lines.append("数据库: 不存在（未创建 memory.db，也不会自动建库）")
+    else:
+        counts = " ".join(f"{k}={v}" for k, v in db["counts"].items()) or "无表"
+        lines.append(
+            f"数据库: 存在 | {db['size_bytes']} 字节 | WAL {db['wal_bytes']} | SHM {db['shm_bytes']} | "
+            f"模式 {db['journal_mode']} | synchronous {db['synchronous']} | user_version {db['user_version']} | "
+            f"schema_ready {db['schema_ready']} | trace_available {db['trace_available']}"
+        )
+        lines.append(f"  表行数: {counts}")
+    files = conn["files"]
+    matched = sum(1 for v in files.values() if v["status"] == "match")
+    outdated = [k for k, v in files.items() if v["status"] == "outdated"]
+    missing = [k for k, v in files.items() if v["status"] == "missing"]
+    lines.append(
+        f"连接器: connected.json={'有' if conn['connected_json_exists'] else '无'} | "
+        f"connector-0.6={'存在' if conn['connector_dir_exists'] else '不存在'} | 匹配 {matched}/{len(files)}"
+    )
+    if outdated:
+        lines.append("  过时: " + ", ".join(f"{k}({files[k]['installed']}→{files[k]['source']})" for k in outdated))
+    if missing:
+        lines.append("  缺失: " + ", ".join(missing))
+    lines.append(
+        f"状态: 暂停={status['paused']} | 客户端记录={len(status['clients'])} | 开关="
+        + json.dumps(status["settings"], ensure_ascii=False, sort_keys=True)
+    )
+    if trace["available"]:
+        summary = " ".join(f"{k}={v}" for k, v in trace["summary"].items()) or "无记录"
+        lines.append(f"轨迹: 可用 | 最近显示 {len(trace['recent'])} 条 | 近 200 条汇总: {summary}")
+    else:
+        lines.append("轨迹: 不可用（无 et_trace 表）")
+    lines.append("提示: doctor 只读；备份请用 python everthread.py backup --out <目录或新文件>")
+    return "\n".join(lines) + "\n"
+
+
+def _backup_target(out_path):
+    out = Path(out_path)
+    if out.exists():
+        if out.is_dir():
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            out = out / f"memory-backup-{stamp}.db"
+            if out.exists():
+                raise ValueError("同名备份文件已存在，请稍后重试或换一个输出目录")
+            return out
+        raise ValueError("备份文件已存在，拒绝覆盖；请换一个文件名")
+    return out
+
+
+def backup_db(out_path, home=None):
+    """Online consistent hot backup using SQLite's native backup API."""
+    base = HOME if home is None else Path(home)
+    dbfile = base / "memory.db"
+    if not dbfile.is_file():
+        raise ValueError("源数据库 memory.db 不存在，未创建空备份")
+    target = _backup_target(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    src = dst = None
+    try:
+        src = connect_db(home=base)
+        dst = sqlite3.connect(str(target))
+        src.backup(dst)
+        dst.commit()
+        dst.execute("PRAGMA journal_mode=DELETE").fetchone()
+        row = dst.execute("PRAGMA integrity_check").fetchone()
+        integrity = row[0] if row else ""
+        notes = 0
+        try:
+            notes = int(dst.execute("SELECT COUNT(*) FROM notes").fetchone()[0])
+        except sqlite3.Error:
+            notes = 0
+        if integrity != "ok":
+            raise RuntimeError("备份完整性检查失败")
+        dst.close(); dst = None
+        src.close(); src = None
+        for suffix in ("-wal", "-shm", "-journal"):
+            extra = Path(str(target) + suffix)
+            if extra.exists():
+                extra.unlink()
+        return {"path": str(target), "size_bytes": target.stat().st_size, "notes": notes, "integrity": integrity}
+    except Exception:
+        if dst is not None:
+            try: dst.close()
+            except Exception: pass
+        if src is not None:
+            try: src.close()
+            except Exception: pass
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                artifact = Path(str(target) + suffix)
+                if artifact.exists():
+                    artifact.unlink()
+            except OSError:
+                pass
+        raise
+
+
 key = secrets.token_hex(24)
 class Panel(BaseHTTPRequestHandler):
     def reply(self,data,mime="application/json"):
@@ -250,22 +529,52 @@ if __name__=="__main__":
     if len(sys.argv)>1:
         import argparse
         a=argparse.ArgumentParser()
-        a.add_argument("op",choices=["create","save","list","recall","profile","context"])
+        a.add_argument("op",choices=["create","save","list","recall","profile","context","doctor","backup"])
         a.add_argument("--project",default="")
         a.add_argument("--body",default="")
         a.add_argument("--tags",default="")
         a.add_argument("--focus",default="")
         a.add_argument("--budget",type=int)
         a.add_argument("--plain",action="store_true",help="Print only the context, without JSON")
+        a.add_argument("--json",action="store_true",help="With doctor: print JSON")
+        a.add_argument("--out",default=None,help="With backup: output directory or new .db file")
         for field in ("style","nickname","preferences","voice"):
             a.add_argument("--"+field)
         args=vars(a.parse_args())
         plain=args.pop("plain")
-        if args["op"]=="profile":
+        as_json=args.pop("json")
+        out_path=args.pop("out")
+        op=args["op"]
+        if op=="doctor":
+            if out_path is not None:
+                a.error("--out 仅适用于 backup")
+            report=doctor()
+            if as_json:
+                print(json.dumps(report,ensure_ascii=False))
+            else:
+                sys.stdout.write(_format_doctor(report))
+            sys.exit(0)
+        if op=="backup":
+            if as_json:
+                a.error("--json 仅适用于 doctor")
+            if not out_path:
+                a.error("backup 需要 --out <目录或新文件>")
+            try:
+                result=backup_db(out_path)
+            except (ValueError, OSError, sqlite3.Error, RuntimeError) as exc:
+                print(f"备份失败：{exc}",file=sys.stderr)
+                sys.exit(1)
+            print(json.dumps(result,ensure_ascii=False))
+            sys.exit(0)
+        if as_json:
+            a.error("--json 仅适用于 doctor")
+        if out_path is not None:
+            a.error("--out 仅适用于 backup")
+        if op=="profile":
             settings={k:args.pop(k) for k in DEFAULT if args.get(k) is not None}
             if settings:
                 args["settings"]=settings
-        if plain and args["op"]!="context":
+        if plain and op!="context":
             a.error("--plain 仅适用于 context")
         try:
             result=run(**args)
