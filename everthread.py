@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HOME = Path(os.getenv("EVERTHREAD_HOME") or Path.home()/".everthread")
 DB_TIMEOUT = 10
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def connect_db(timeout=None, home=None, migrate_journal=True):
@@ -62,6 +62,8 @@ REQUIRED_TABLES = frozenset({
     "projects", "notes", "profiles", "pins",
     "et_sent", "et_active", "et_turn", "et_status", "et_choice", "et_options",
     "et_source", "et_review", "et_labels", "et_trace",
+    "et_alias", "et_alias_evidence", "et_alias_usage",
+    "et_evidence", "et_link",
 })
 
 
@@ -134,6 +136,9 @@ def run(op="list", **d):
                 if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
                     db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM et_options WHERE key='evidence_07'").fetchone():
+                ledger.sync_evidence(db)
+                db.execute("INSERT OR IGNORE INTO et_options VALUES('evidence_07',1)")
             if op=="pick":
                 selected=bridge.pick(db,d["code"],d["number"])
                 row=db.execute("SELECT settings FROM profiles WHERE project=?",(selected,)).fetchone()
@@ -160,6 +165,17 @@ def run(op="list", **d):
                     db.execute("DELETE FROM et_turn")
                     db.execute("DELETE FROM et_choice")
                 return bridge.status(db)
+            if op=="aliases":
+                action=d.get("action","list")
+                if action=="list":
+                    return bridge.aliases_list(db)
+                if action=="delete":
+                    if not str(d.get("alias","")).strip():
+                        raise ValueError("请指定要删除的别名")
+                    return {"removed":bridge.alias_delete(db,d.get("project",""),d["alias"])}
+                if action=="reset":
+                    return {"removed":bridge.alias_reset(db,d.get("project",""))}
+                raise ValueError("请选择 list、delete 或 reset")
             projects = dict(db.execute("SELECT * FROM projects"))
             p = d.get("project","").strip()
             body = d.get("body","").strip()
@@ -216,6 +232,8 @@ def run(op="list", **d):
                 elif op=="move":
                     db.execute("DELETE FROM pins WHERE note=?", (d["id"],))
                     db.execute("UPDATE notes SET project=? WHERE id=?",(p,d["id"]))
+                    ledger.refresh_evidence_for_note(db,d["id"])
+                    ledger.sync_links(db,p)
                 else:
                     return [dict(x) for x in db.execute("SELECT * FROM notes WHERE project=? AND instr(lower(body),lower(?)) ORDER BY id DESC LIMIT 8",(p,body))]
             elif op=="delete":
@@ -531,7 +549,7 @@ if __name__=="__main__":
     if len(sys.argv)>1:
         import argparse
         a=argparse.ArgumentParser()
-        a.add_argument("op",choices=["create","save","list","recall","profile","context","doctor","backup"])
+        a.add_argument("op",choices=["create","save","list","recall","profile","context","doctor","backup","aliases"])
         a.add_argument("--project",default="")
         a.add_argument("--body",default="")
         a.add_argument("--tags",default="")
@@ -540,6 +558,8 @@ if __name__=="__main__":
         a.add_argument("--plain",action="store_true",help="Print only the context, without JSON")
         a.add_argument("--json",action="store_true",help="With doctor: print JSON")
         a.add_argument("--out",default=None,help="With backup: output directory or new .db file")
+        a.add_argument("--action",default="list",help="With aliases: list, delete or reset")
+        a.add_argument("--alias",default="",help="With aliases delete: alias text")
         for field in ("style","nickname","preferences","voice"):
             a.add_argument("--"+field)
         args=vars(a.parse_args())
@@ -572,6 +592,9 @@ if __name__=="__main__":
             a.error("--json 仅适用于 doctor")
         if out_path is not None:
             a.error("--out 仅适用于 backup")
+        if op!="aliases":
+            args.pop("action",None)
+            args.pop("alias",None)
         if op=="profile":
             settings={k:args.pop(k) for k in DEFAULT if args.get(k) is not None}
             if settings:

@@ -104,6 +104,37 @@ def _pairs(pairs):
 
 
 _DECODER = json.JSONDecoder(object_pairs_hook=_pairs)
+_REPLY_PLACEHOLDERS = frozenset({
+    "example", "sample", "demo", "dummy", "mock", "fake", "placeholder",
+    "test", "testing", "null", "none", "empty", "default", "string", "value",
+    "your_token", "your_key", "your-token", "your-key", "xxx", "***", "...",
+    "示例", "样例", "演示", "占位", "测试", "例子",
+})
+
+
+def _reply_value_looks_sensitive(value):
+    if value is None or value == "":
+        return False
+    if not isinstance(value, str):
+        return True
+    s = value.strip()
+    if not s:
+        return False
+    if s.casefold() in _REPLY_PLACEHOLDERS:
+        return False
+    if re.fullmatch(r"(?:<[^>]{1,32}>|\$\{[^}]{1,32}\}|\{[^}]{1,32}\}|x{2,}|\*{3,}|\.{3})", s):
+        return False
+    return True
+
+
+def _reply_pairs(pairs):
+    for k, v in pairs:
+        if _key(k) in _KEYS and _reply_value_looks_sensitive(v):
+            raise _PrivateValue
+    return dict(pairs)
+
+
+_REPLY_DECODER = json.JSONDecoder(object_pairs_hook=_reply_pairs)
 
 
 def _structured(text):
@@ -177,6 +208,34 @@ def sensitive(text):
         return True
     return bool(SECRET.search(text) or (clean != text and SECRET.search(clean))
                 or _structured(clean) or _literal(clean))
+
+
+def sensitive_reply(text):
+    """Guard for assistant replies: real credentials yes, normal code/example JSON no.
+
+    Free-form braces and placeholder JSON examples are common in coding replies,
+    so they don't trigger the structural guard on their own. Strong token
+    patterns, real-looking JSON credential values and Chinese assignments still do.
+    """
+    if not text:
+        return False
+    clean = unicodedata.normalize("NFKC", text)
+    if len(clean) > 32768:
+        return True
+    if SECRET.search(text) or (clean != text and SECRET.search(clean)):
+        return True
+    start = clean.find("{")
+    for _ in range(24):
+        if start < 0:
+            break
+        try:
+            _, end = _REPLY_DECODER.raw_decode(clean, start)
+        except _PrivateValue:
+            return True
+        except (RecursionError, ValueError):
+            end = start + 1
+        start = clean.find("{", end)
+    return bool(_literal(clean))
 
 
 def optout(text):

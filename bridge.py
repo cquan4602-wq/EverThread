@@ -6,6 +6,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import unicodedata
 from pathlib import Path
 import time
 
@@ -33,6 +34,38 @@ CREATE TABLE IF NOT EXISTS et_trace(
   reason TEXT NOT NULL,
   packet_chars INTEGER NOT NULL,
   duration_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS et_alias(
+  owner TEXT NOT NULL DEFAULT 'local',
+  project TEXT NOT NULL,
+  alias TEXT NOT NULL,
+  norm TEXT NOT NULL,
+  score INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'candidate',
+  explicit_count INTEGER NOT NULL DEFAULT 0,
+  derived INTEGER NOT NULL DEFAULT 0,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  PRIMARY KEY(owner, project, norm)
+);
+CREATE TABLE IF NOT EXISTS et_alias_evidence(
+  owner TEXT NOT NULL DEFAULT 'local',
+  project TEXT NOT NULL,
+  norm TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  thread TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  PRIMARY KEY(owner, project, norm, kind, thread, digest)
+);
+CREATE TABLE IF NOT EXISTS et_alias_usage(
+  thread TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  owner TEXT NOT NULL DEFAULT 'local',
+  project TEXT NOT NULL,
+  alias TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  PRIMARY KEY(thread, turn)
 );
 """
 PLAIN = "用日常语言简述做法和目的，不播报记忆操作。"
@@ -78,7 +111,7 @@ def terms(text):
             result.update(token[i:i+2] for i in range(len(token)-1))
     return result - NOISE
 
-OPTIONS={"sleep":True,"lessons":True,"recall":True,"write":True,"create":True,"adaptive":True,"check":True}
+OPTIONS={"sleep":True,"lessons":True,"recall":True,"write":True,"create":True,"adaptive":True,"check":True,"aliases":True}
 TASK=re.compile(r"迁移|升级|重构|部署|批量|回滚|覆盖|删除|调试|修复|安装|接入|打包|发布|重写|改造|migrate|deploy|refactor|upgrade",re.I)
 DETAIL=re.compile(r"完整|详细|全部|从头|逐条|历史|原文|复盘")
 CHECK=("多步操作先定目标、验收条件和步骤。用旧记录找线索，先核对本机相关版本、依赖和权限，"
@@ -100,6 +133,287 @@ def mentioned(names,text):
     return matches
 
 
+ALIAS_OWNER="local"
+ALIAS_BROAD=NOISE | set("""插件 项目 工具 软件 应用 系统 功能 助手 程序 代码 东西 记忆 聊天 工作台 模块 版本
+记录 管理 设置 文件 页面 网站 桌面 开发 优化 继续 那个 这个 我的 咱们 我们 一下 小工具 新项目 旧项目
+这个项目 那个项目 新建项目 一个 一种""".split())
+ALIAS_SUFFIXES=("的小工具","小工具","插件","项目","工具","软件","应用","系统","功能","助手","程序","代码","工作台","模块")
+_ALIAS_RE=re.compile(r"^[A-Za-z0-9_\u4e00-\u9fff·-]{2,24}$")
+_ALIAS_AFTER=re.compile(
+    r"(?:就那个|就是|也就是|也叫做|也叫|又叫|别名(?:叫做|叫|是)?|小名(?:叫)?|简称(?:是|叫)?|叫做|称作|"
+    r"我(?:一般)?叫(?:它|他)?|平时叫(?:它|他)?)\s*[「“\"'《]?([A-Za-z0-9_\u4e00-\u9fff·-]{2,24}?)"
+    r"(?=[，,。！？；;!?！?~～\s]|吧|啊|呀|呢|了|的|这个|那个|$)"
+)
+_ALIAS_BEFORE=re.compile(
+    r"(?:^|[，,。！？；;!?\s])([A-Za-z0-9_\u4e00-\u9fff·-]{2,24}?)"
+    r"(?:就是|指的是|说的是|也就是|简称)\s*$"
+)
+
+
+def project_names(db):
+    return {n:t for n,t in db.execute("SELECT name,tags FROM projects")
+            if n not in SYSTEM_SPACES and not privacy.sensitive(n)}
+
+
+def _alias_norm(value):
+    s=unicodedata.normalize("NFKC",str(value or "")).strip().casefold()
+    return " ".join(s.split())
+
+
+def _alias_clean(value):
+    return str(value or "").strip().strip("\"'“”‘’「」『』《》").strip()
+
+
+def _alias_label_in_text(label,text):
+    folded=unicodedata.normalize("NFKC",text).casefold()
+    norm=unicodedata.normalize("NFKC",label).strip().casefold()
+    if not norm:
+        return False
+    if all(ord(c)<128 for c in norm):
+        return bool(re.search(r"(?<![a-z0-9])"+re.escape(norm)+r"(?![a-z0-9])",folded))
+    return norm in folded
+
+
+def _alias_valid(alias,project,names):
+    alias=_alias_clean(alias)
+    if not _ALIAS_RE.fullmatch(alias):
+        return None
+    norm=_alias_norm(alias)
+    if norm in ALIAS_BROAD or not re.search(r"[A-Za-z\u4e00-\u9fff]",alias):
+        return None
+    if privacy.sensitive(alias) or norm==_alias_norm(project):
+        return None
+    if norm in {_alias_norm(n) for n in names}:
+        return None
+    return alias
+
+
+def _alias_evidence_add(db,project,alias,norm,kind,thread,ev_digest,now):
+    cur=db.execute("""INSERT OR IGNORE INTO et_alias_evidence
+        (owner,project,norm,kind,thread,digest,ts) VALUES(?,?,?,?,?,?,?)""",
+        (ALIAS_OWNER,project,norm,kind,thread,ev_digest,int(now)))
+    return cur.rowcount
+
+
+def _alias_store(db,project,alias,norm,now):
+    rows=db.execute("""SELECT kind,COUNT(*) FROM et_alias_evidence
+        WHERE owner=? AND project=? AND norm=? GROUP BY kind""",(ALIAS_OWNER,project,norm)).fetchall()
+    counts={r[0]:int(r[1]) for r in rows}
+    score=counts.get("explicit",0)*2+counts.get("derived",0)-counts.get("deny",0)*2
+    score=max(0,min(5,score))
+    first,last=db.execute("""SELECT MIN(ts),MAX(ts) FROM et_alias_evidence
+        WHERE owner=? AND project=? AND norm=?""",(ALIAS_OWNER,project,norm)).fetchone()
+    if first is None:
+        first=last=int(now)
+    derived=0 if counts.get("explicit",0) else 1
+    state="candidate" if score>0 else "denied"
+    db.execute("""INSERT INTO et_alias
+        (owner,project,alias,norm,score,state,explicit_count,derived,first_seen,last_seen)
+        VALUES(?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(owner,project,norm) DO UPDATE SET alias=excluded.alias,score=excluded.score,
+        state=excluded.state,explicit_count=excluded.explicit_count,derived=excluded.derived,
+        first_seen=excluded.first_seen,last_seen=excluded.last_seen""",
+        (ALIAS_OWNER,project,alias,norm,score,state,counts.get("explicit",0),derived,int(first),int(last)))
+    return score,counts
+
+
+def _refresh_alias_states(db):
+    rows=db.execute("""SELECT project,norm,score FROM et_alias
+        WHERE owner=? AND score>0""",(ALIAS_OWNER,)).fetchall()
+    shared={}
+    for project,norm,score in rows:
+        shared.setdefault(norm,set()).add(project)
+    for project,norm,score in rows:
+        _,counts=_alias_score_counts(db,project,norm)
+        state="shared" if len(shared.get(norm,()))>1 else ("trusted" if score>=3 else "candidate")
+        derived=0 if counts.get("explicit",0) else 1
+        db.execute("""UPDATE et_alias SET state=?,derived=?,explicit_count=?
+            WHERE owner=? AND project=? AND norm=?""",
+            (state,derived,counts.get("explicit",0),ALIAS_OWNER,project,norm))
+    db.execute("UPDATE et_alias SET state='denied' WHERE owner=? AND score<=0",(ALIAS_OWNER,))
+
+
+def _alias_score_counts(db,project,norm):
+    rows=db.execute("""SELECT kind,COUNT(*) FROM et_alias_evidence
+        WHERE owner=? AND project=? AND norm=? GROUP BY kind""",(ALIAS_OWNER,project,norm)).fetchall()
+    counts={r[0]:int(r[1]) for r in rows}
+    score=counts.get("explicit",0)*2+counts.get("derived",0)-counts.get("deny",0)*2
+    return max(0,min(5,score)),counts
+
+
+def _extract_explicit_aliases(text,names):
+    found=[]
+    for project in names:
+        if not project:
+            continue
+        matches=list(re.finditer(re.escape(project),text,re.I))
+        if not matches:
+            continue
+        for m in matches:
+            after=text[m.end():m.end()+80]
+            for hit in _ALIAS_AFTER.finditer(after):
+                found.append((project,_alias_clean(hit.group(1))))
+            paren=re.match(r"\s*[（(]([^）)]{2,24})[）)]",after)
+            if paren:
+                found.append((project,_alias_clean(paren.group(1))))
+        before=text[max(0,matches[0].start()-40):matches[0].start()]
+        for hit in _ALIAS_BEFORE.finditer(before):
+            found.append((project,_alias_clean(hit.group(1))))
+    seen=set()
+    result=[]
+    for project,alias in found:
+        key=(project,_alias_norm(alias))
+        if alias and key not in seen:
+            seen.add(key)
+            result.append((project,alias))
+    return result
+
+
+def _alias_add_deny(db,project,alias,norm,thread,now):
+    _alias_evidence_add(db,project,alias,norm,"deny",thread,
+                        digest("deny|"+project+"|"+norm),now)
+    _alias_store(db,project,alias,norm,now)
+
+
+def alias_learn(db,thread,turn,text,now=None):
+    """Learn/revoke project aliases from a user's explicit wording only.
+
+    Only user prompts reach this function (never assistant replies), and callers
+    filter opt-out/sensitive prompts first. Evidence rows store only kind and
+    hashed ids, not raw user text.
+    """
+    now=int(now if now is not None else time.time())
+    if not text or privacy.optout(text) or privacy.sensitive(text):
+        return {"learned":[],"denied":[]}
+    names=project_names(db)
+    db.execute("DELETE FROM et_alias_usage WHERE ts<?",(now-30*86400,))
+    last=db.execute("""SELECT project,alias FROM et_alias_usage
+        WHERE thread=? ORDER BY ts DESC,rowid DESC LIMIT 1""",(thread,)).fetchone()
+    denied=[]
+    neg=re.search(r"(?:不是|别叫|不叫|不要叫|别用|不要用)\s*[「“\"'《]?([A-Za-z0-9_\u4e00-\u9fff·-]{2,24})",text)
+    handled_negative=None
+    if neg:
+        cand=_alias_clean(neg.group(1))
+        cnorm=_alias_norm(cand)
+        if cnorm not in ALIAS_BROAD and len(cand)>=2 and cnorm not in {_alias_norm(n) for n in names}:
+            rows=db.execute("""SELECT project,alias,norm FROM et_alias
+                WHERE owner=? AND norm=? AND score>0""",(ALIAS_OWNER,cnorm)).fetchall()
+            targets=[(r[0],r[1],r[2]) for r in rows]
+            if targets and last and any(p==last[0] for p,_,_ in targets):
+                targets=[t for t in targets if t[0]==last[0]]
+            for project,alias,norm in targets:
+                _alias_add_deny(db,project,alias,norm,thread,now)
+                denied.append((project,alias))
+            handled_negative=cnorm
+    generic=bool(re.search(r"(?:不是|不对|错了|搞错).{0,8}(?:这个项目|那个项目|它|这条|这个)|(?:不是这个|不对这个|不是它)",text)) \
+        or text.strip() in ("不对","错了","不是")
+    if generic and last and not denied:
+        project,alias=last[0],last[1]
+        norm=_alias_norm(alias)
+        if db.execute("""SELECT 1 FROM et_alias WHERE owner=? AND project=? AND norm=? AND score>0""",
+                      (ALIAS_OWNER,project,norm)).fetchone():
+            _alias_add_deny(db,project,alias,norm,thread,now)
+            denied.append((project,alias))
+    learned=[]
+    for project,alias in _extract_explicit_aliases(text,names):
+        if handled_negative and _alias_norm(alias)==handled_negative:
+            continue
+        alias=_alias_valid(alias,project,names)
+        if not alias:
+            continue
+        norm=_alias_norm(alias)
+        if _alias_evidence_add(db,project,alias,norm,"explicit",thread,
+                               digest("explicit|"+project+"|"+norm),now):
+            _alias_store(db,project,alias,norm,now)
+            learned.append((project,alias))
+            core=alias
+            for suffix in ALIAS_SUFFIXES:
+                if core.endswith(suffix) and len(core)-len(suffix)>=2:
+                    cand=_alias_valid(core[:-len(suffix)],project,names)
+                    if cand:
+                        cnorm=_alias_norm(cand)
+                        if _alias_evidence_add(db,project,cand,cnorm,"derived",thread,
+                                               digest("derived|"+project+"|"+cnorm),now):
+                            _alias_store(db,project,cand,cnorm,now)
+                    break
+    _refresh_alias_states(db)
+    return {"learned":learned,"denied":denied}
+
+
+def alias_matches(db,text,names):
+    rows=db.execute("""SELECT project,alias,norm,score,state FROM et_alias
+        WHERE owner=? AND score>0 AND state NOT IN ('denied','shared')""",(ALIAS_OWNER,)).fetchall()
+    hits=[]
+    for project,alias,norm,score,state in rows:
+        if project in names and _alias_label_in_text(alias,text):
+            hits.append((project,alias,norm,score))
+    projects=sorted({h[0] for h in hits})
+    if len(projects)==1:
+        best=sorted(hits,key=lambda h:(h[3],len(h[1])),reverse=True)[0]
+        return best[0],[best[1]]
+    if len(projects)>1:
+        return "",sorted({h[1] for h in hits})
+    return None,[]
+
+
+def denied_aliases_in_text(db,text,names):
+    rows=db.execute("""SELECT project,alias FROM et_alias
+        WHERE owner=? AND (score<=0 OR state='denied')""",(ALIAS_OWNER,)).fetchall()
+    return [alias for project,alias in rows if project in names and _alias_label_in_text(alias,text)]
+
+
+def aliases_list(db):
+    _refresh_alias_states(db)
+    rows=db.execute("""SELECT project,alias,norm,score,state,explicit_count,derived,first_seen,last_seen
+        FROM et_alias WHERE owner=? ORDER BY project,score DESC,alias""",(ALIAS_OWNER,)).fetchall()
+    out=[]
+    for project,alias,norm,score,state,explicit_count,derived,first_seen,last_seen in rows:
+        ev=db.execute("""SELECT kind,COUNT(*) FROM et_alias_evidence
+            WHERE owner=? AND project=? AND norm=? GROUP BY kind""",(ALIAS_OWNER,project,norm)).fetchall()
+        uses,last_used=db.execute("""SELECT COUNT(*),MAX(ts) FROM et_alias_usage
+            WHERE project=? AND lower(alias)=?""",(project,norm)).fetchone()
+        out.append({"project":project,"alias":alias,"score":int(score),"state":state,
+                    "confidence":"高" if score>=3 else "中" if score==2 else "低" if score==1 else "无",
+                    "explicit_count":int(explicit_count),"derived":bool(derived),
+                    "evidence":{r[0]:int(r[1]) for r in ev},
+                    "uses":int(uses or 0),"last_used":int(last_used) if last_used else None,
+                    "first_seen":int(first_seen),"last_seen":int(last_seen)})
+    return out
+
+
+def alias_delete(db,project="",alias=""):
+    norm=_alias_norm(_alias_clean(alias))
+    if not norm:
+        return 0
+    if project:
+        cur=db.execute("""DELETE FROM et_alias WHERE owner=? AND project=? AND norm=?""",
+                       (ALIAS_OWNER,project,norm))
+        db.execute("""DELETE FROM et_alias_evidence WHERE owner=? AND project=? AND norm=?""",
+                   (ALIAS_OWNER,project,norm))
+        db.execute("DELETE FROM et_alias_usage WHERE project=? AND lower(alias)=?",(project,norm))
+    else:
+        cur=db.execute("DELETE FROM et_alias WHERE owner=? AND norm=?",(ALIAS_OWNER,norm))
+        db.execute("DELETE FROM et_alias_evidence WHERE owner=? AND norm=?",(ALIAS_OWNER,norm))
+        db.execute("DELETE FROM et_alias_usage WHERE lower(alias)=?",(norm,))
+    removed=cur.rowcount
+    _refresh_alias_states(db)
+    return int(removed)
+
+
+def alias_reset(db,project=""):
+    if project:
+        cur=db.execute("DELETE FROM et_alias WHERE owner=? AND project=?",(ALIAS_OWNER,project))
+        db.execute("DELETE FROM et_alias_evidence WHERE owner=? AND project=?",(ALIAS_OWNER,project))
+        db.execute("DELETE FROM et_alias_usage WHERE project=?",(project,))
+    else:
+        cur=db.execute("DELETE FROM et_alias WHERE owner=?",(ALIAS_OWNER,))
+        db.execute("DELETE FROM et_alias_evidence WHERE owner=?",(ALIAS_OWNER,))
+        db.execute("DELETE FROM et_alias_usage WHERE owner=?",(ALIAS_OWNER,))
+    removed=cur.rowcount
+    _refresh_alias_states(db)
+    return int(removed)
+
+
 def resumes(text):
     # Existing continuation grammar, also after an unrelated short preamble.
     # Explicit topic breaks take precedence, even if a later clause says "continue".
@@ -118,7 +432,7 @@ def title_hints(names, words):
     return {p: hits for p in names if (hits := terms(p) & words)}
 
 
-def related(db, names, words, hints, sleep):
+def related(db, names, words, hints, sleep, skip_aliases=()):
     recent = db.execute("SELECT DISTINCT project FROM (SELECT project FROM notes ORDER BY id DESC LIMIT 160)")
     projects = ({row[0] for row in recent} | set(hints)) & set(names)
     matches = {}
@@ -127,6 +441,8 @@ def related(db, names, words, hints, sleep):
         matches[p] = []
         for row in ledger.decide(ledger.records(db,p,160),sleep=sleep):
             if row["state"]=="待确认":
+                continue
+            if any(_alias_label_in_text(a, row["body"]) for a in skip_aliases):
                 continue
             overlap = words & terms(row["body"][:450])
             if overlap:
@@ -152,10 +468,15 @@ def related(db, names, words, hints, sleep):
 
 
 def choose(db, text, previous, settings):
-    names = {n:t for n,t in db.execute("SELECT name,tags FROM projects") if n not in SYSTEM_SPACES and not privacy.sensitive(n)}
+    names = project_names(db)
     matches=mentioned(names,text)
     if matches:
         return (matches[0],"match") if len(matches)==1 else ("","ambiguous")
+    alias_project,alias_hits=alias_matches(db,text,names)
+    if alias_project:
+        return alias_project,"alias"
+    if alias_hits:
+        return "","ambiguous"
     named=NAMED.search(text[:100])
     if settings["write"] and settings["create"] and named and named[1] not in SYSTEM_SPACES and named[1] not in NOISE:
         title=named[1]
@@ -178,7 +499,10 @@ def choose(db, text, previous, settings):
     resume=resumes(text)
     if ASIDE.search(text) and not resume and not re.search(r"项目|进度|决定|改成|改为|禁止|必须|接着|继续",text):
         return "","aside"
+    denied_hits=denied_aliases_in_text(db,text,names)
     words=terms(text)
+    for alias in denied_hits:
+        words-=terms(alias)
     hints=title_hints(names,words)
     if len(hints)>1:
         return "", "ambiguous"
@@ -188,7 +512,7 @@ def choose(db, text, previous, settings):
         return (previous,"follow") if previous in names else ("","none")
     if settings["recall"] and words and (hints or not (previous in names and FOLLOW.search(text) and len(text)<=10)):
         memory.index_notes(db)
-        found,reason=related(db,names,words,hints,settings["sleep"])
+        found,reason=related(db,names,words,hints,settings["sleep"],skip_aliases=denied_hits)
         if found or reason=="ambiguous":
             return found,reason
     if hints and previous not in hints:
@@ -278,7 +602,7 @@ def bridge(db, client, event):
         reply=(event.get("last_assistant_message") or "").strip()
         if not reply:
             trace("skipped_empty", project=record[0], reason="empty_reply")
-        elif privacy.sensitive(reply):
+        elif privacy.sensitive_reply(reply):
             trace("skipped_reply_secret", reason="secret")
         else:
             ledger.save(db,record[0],"回复："+reply[:2000],"agent")
@@ -309,15 +633,25 @@ def bridge(db, client, event):
     paused=PAUSE_PROJECT.match(text)
     if paused:
         target=paused[2] or ""
-        names={n:t for n,t in db.execute("SELECT name,tags FROM projects") if n not in SYSTEM_SPACES and not privacy.sensitive(n)}
-        if SWITCH.match(target) and len(mentioned(names,target))==1:
+        names=project_names(db)
+        direct=mentioned(names,target)
+        alias_target,_=alias_matches(db,target,names)
+        if SWITCH.match(target) and ((len(direct)==1) or (not direct and alias_target)):
             # Don't save the abandoned project's name in the destination.
             text=target
         else:
             db.execute(clear,key[:2])
             trace("skipped_pause_cmd", reason="pause_command")
             return ""
+    if settings.get("aliases",True) and settings["write"]:
+        alias_learn(db,thread,digest(tid),text,now)
     p,reason=choose(db,text,previous,settings)
+    if reason=="alias" and p:
+        _,used_aliases=alias_matches(db,text,project_names(db))
+        if used_aliases:
+            db.execute("""INSERT OR REPLACE INTO et_alias_usage
+                (thread,turn,owner,project,alias,ts) VALUES(?,?,?,?,?,?)""",
+                (thread,digest(tid),ALIAS_OWNER,p,used_aliases[0],now))
     if reason!="aside":
         db.execute(clear,key[:2])
     db.execute("INSERT OR REPLACE INTO et_status VALUES(?,?,?)",(client,p,now))

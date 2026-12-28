@@ -116,7 +116,7 @@ def change(action,home,codex,desktop):
               codex=str(hooks.absolute()),dsh=str(manifest.absolute()))
     if target.exists() and not (target/".everthread").exists():
         raise ValueError("安装目录已被占用。")
-    write(target/".everthread",b"EverThread 0.6.4")
+    write(target/".everthread",b"EverThread 0.7.0")
     for filename in ("bridge.py","privacy.py","ledger.py","memory.py","context_engine.py","everthread.py","index.html","connect.py",
                      "dsh/package.json","dsh/index.js","dsh/cordis.patch.yml"):
         write(target/filename,(SOURCE/filename).read_bytes())

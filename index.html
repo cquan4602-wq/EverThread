@@ -123,7 +123,7 @@ article .alert{color:#925416}article .current{color:#0b6956}
 </section>
 <input type="search" id="search" placeholder="搜索记忆原文…" aria-label="搜索记忆原文">
 <div id="filterbar"><select id="kind" aria-label="按记忆类型筛选"><option value="">全部类型</option></select>
-<select id="state" aria-label="按记忆状态筛选"><option value="">全部状态</option><option>待确认</option><option>当前决定</option><option>待核实</option><option>已替代</option><option>部分保留</option><option>已休眠</option><option>已忽略</option><option>仅本机</option><option>已确认</option><option>助手转述</option><option>正常</option></select></div><div id="feed"></div>
+<select id="state" aria-label="按记忆状态筛选"><option value="">全部状态</option><option>待确认</option><option>当前决定</option><option>待核实</option><option>已替代</option><option>部分保留</option><option>已休眠</option><option>已忽略</option><option>已否定</option><option>仅本机</option><option>已确认</option><option>助手转述</option><option>正常</option></select></div><div id="feed"></div>
 </div>
 <div id="side" hidden>
 <section class="panel">
@@ -151,6 +151,7 @@ article .alert{color:#925416}article .current{color:#0b6956}
 <label><input type="checkbox" data-key="write">记下新对话</label>
 <label><input type="checkbox" data-key="create">遇到新项目时自动建会话</label>
 <label><input type="checkbox" data-key="adaptive">简单问题少带一些资料</label>
+<label><input type="checkbox" data-key="aliases">自动学习项目简称（用命令行 aliases 查看/删除/重置）</label>
 <label><input type="checkbox" data-key="sleep">旧闲聊自动休眠，点名时再找回</label>
 <label><input type="checkbox" data-key="lessons">带上过去失败的原因和后来的做法</label>
 <label><input type="checkbox" data-key="check">提醒助手先验证，再做复杂改动</label>
@@ -305,7 +306,7 @@ function render() {
       const why=el('summary',x.state+' · '+x.origin)
       why.className=['待确认','待核实'].includes(x.state)?'alert':'current'
       info.append(why,el('p',x.reason))
-      for(const [action,title] of [['confirm','以这条为准'],['mute','不再带上'],['auto','恢复自动判断']]){
+        for(const [action,title] of [['confirm','以这条为准'],['mute','不再带上'],['deny','否定这条'],['auto','恢复自动判断']]){
         if(x.action===action || x.state==='仅本机')continue
         const b=el('button',title)
         b.dataset.action=action
@@ -352,7 +353,7 @@ $('#save').onclick=async()=>{
 $('#search').oninput=()=>{if(data)render()}
 $('#copy').onclick=async()=>{
   if(visible.some(x=>x.state==='仅本机'))return tell('含仅本机记录，请改用右侧预览，避免复制敏感值。')
-  if(visible.some(x=>['已替代','已忽略','部分保留','待核实','待确认','已休眠'].includes(x.state))&&!confirm('复制原文也会带上未生效的说法。只想给助手看当前重点，请改用右侧预览。继续复制原文？'))return
+  if(visible.some(x=>['已替代','已忽略','已否定','部分保留','待核实','待确认','已休眠'].includes(x.state))&&!confirm('复制原文也会带上未生效的说法。只想给助手看当前重点，请改用右侧预览。继续复制原文？'))return
   if(!visible.length)return tell('没有可复制的记忆')
   if(!current && !confirm('将复制所有匹配的会话原文，可能包含不同项目的内容。继续？'))return
   await navigator.clipboard.writeText(visible.map(x=>'['+x.project+'] '+x.body).join('\n'))
@@ -426,7 +427,7 @@ function showAuto(info){
   for(const input of document.querySelectorAll('#controls input')){
     const key=input.dataset.key
     input.checked=opts[key]
-    input.disabled=paused || (key==='create'&&!opts.write) || (['check','adaptive','lessons'].includes(key)&&!opts.recall)
+    input.disabled=paused || (key==='create'&&!opts.write) || (key==='aliases'&&!opts.write) || (['check','adaptive','lessons'].includes(key)&&!opts.recall)
     input.onchange=async()=>{
       const controls=document.querySelectorAll('#controls input')
       controls.forEach(c=>c.disabled=true)

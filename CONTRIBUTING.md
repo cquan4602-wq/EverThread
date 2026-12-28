@@ -15,6 +15,7 @@ Python 3.10+；`test_plugin.py` 另需 Node.js（没有时自动跳过）。
 python -X utf8 -m unittest -v
 python -X utf8 audit_memory.py
 python -X utf8 audit_boundaries.py
+python -X utf8 bench_scale.py
 python -X utf8 casual_test.py
 python -X utf8 long_test.py
 python -X utf8 compare.py

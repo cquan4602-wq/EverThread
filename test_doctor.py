@@ -97,7 +97,7 @@ class DoctorTraceBackupTests(unittest.TestCase):
             self.assertIn(key, data)
         db = data["database"]
         self.assertTrue(db["exists"])
-        self.assertEqual(db["user_version"], 2)
+        self.assertEqual(db["user_version"], 3)
         self.assertTrue(db["schema_ready"])
         self.assertTrue(db["trace_available"])
         self.assertIsInstance(db["counts"], dict)
@@ -438,7 +438,7 @@ class DoctorTraceBackupTests(unittest.TestCase):
         try:
             tables = {r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertIn("et_trace", tables)
-            self.assertEqual(raw.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(raw.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(raw.execute("SELECT COUNT(*) FROM notes").fetchone()[0], 2)
             self.assertEqual(raw.execute("SELECT id FROM notes ORDER BY id").fetchall(), [(1,), (2,)])
         finally:
@@ -451,12 +451,12 @@ class DoctorTraceBackupTests(unittest.TestCase):
         r = self.cli("doctor")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("EverThread 自检", r.stdout)
-        self.assertIn("user_version 2", r.stdout)
+        self.assertIn("user_version 3", r.stdout)
         self.assertIn("数据库: 存在", r.stdout)
         r = self.cli("doctor", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         data = json.loads(r.stdout)
-        self.assertEqual(data["database"]["user_version"], 2)
+        self.assertEqual(data["database"]["user_version"], 3)
         self.assertTrue(data["database"]["schema_ready"])
         outfile = self.root / "cli-backup.db"
         r = self.cli("backup", "--out", str(outfile))

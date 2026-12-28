@@ -2,6 +2,7 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
 import re
+import sqlite3
 import privacy
 
 SCHEMA = """
@@ -14,6 +15,34 @@ CREATE TRIGGER IF NOT EXISTS et_review_clean AFTER DELETE ON notes BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS et_review_reset AFTER UPDATE OF project,body ON notes BEGIN
     DELETE FROM et_review WHERE note=old.id;
+END;
+CREATE TABLE IF NOT EXISTS et_evidence(
+    note INTEGER PRIMARY KEY,
+    project TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    credibility INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS et_link(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL,
+    source INTEGER NOT NULL,
+    target INTEGER NOT NULL,
+    relation TEXT NOT NULL,
+    condition TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    updated INTEGER NOT NULL,
+    UNIQUE(project, source, target, relation, condition)
+);
+CREATE INDEX IF NOT EXISTS et_link_project ON et_link(project,relation);
+CREATE TRIGGER IF NOT EXISTS et_evidence_clean AFTER DELETE ON notes BEGIN
+    DELETE FROM et_evidence WHERE note=old.id;
+    DELETE FROM et_link WHERE source=old.id OR target=old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS et_evidence_reset AFTER UPDATE OF project,body ON notes BEGIN
+    DELETE FROM et_evidence WHERE note=old.id;
+    DELETE FROM et_link WHERE source=old.id OR target=old.id;
 END;
 """
 FIELDS = {
@@ -45,12 +74,14 @@ AGENT_CHANGE=re.compile(
 SPLIT=re.compile(r"\n+|(?<=[。！？；])|(?<=[.!?])\s+")
 NEGATIVE=re.compile(r"禁止|不得|不许|必须|不要|不能|仅限|不允许|只能|严禁")
 LABELS={"user":"用户原话","agent":"助手回复","manual":"手动记录","legacy":"历史记录"}
-ACTION={"auto":"按规则判断","confirm":"用户确认","mute":"已忽略"}
+ACTION={"auto":"按规则判断","confirm":"用户确认","mute":"已忽略","deny":"已否定"}
 
 
 def save(db,project,body,role):
     ident=db.execute("INSERT INTO notes(project,body) VALUES(?,?)",(project,body)).lastrowid
     db.execute("INSERT INTO et_source VALUES(?,?)",(ident,role))
+    refresh_evidence_for_note(db,ident)
+    link_note(db,project,ident)
     return ident
 
 
@@ -63,6 +94,9 @@ def review(db,project,ident,action):
         db.execute("""INSERT OR REPLACE INTO et_review VALUES(?,?,
           (SELECT max(id) FROM notes),(SELECT coalesce(max(seq),0)+1 FROM et_review))""",(ident,action))
     db.execute("DELETE FROM et_sent WHERE project=?",(project,))
+    refresh_evidence_for_note(db,ident)
+    if action=="confirm":
+        link_note(db,project,ident)
 
 
 def field_of(sentence):
@@ -187,7 +221,7 @@ def hidden_note(body):
 def project_keys(rows, project, hidden):
     keys = set()
     for r in rows:
-        if r["id"] in hidden or r["action"]=="mute" or source(r)=="agent":
+        if r["id"] in hidden or r["action"] in ("mute","deny") or source(r)=="agent":
             continue
         if "=" in r["body"] or "＝" in r["body"]:
             for raw in sentences(r["body"]):
@@ -205,6 +239,178 @@ def local_change(db,project,text):
     return bool(custom_field(text,project_keys(rows,project,hidden)))
 
 
+FAILURE_RE=re.compile(r"失败|报错|出错|崩溃|不兼容|超时|异常|未通过|没通过|failed|failure|traceback",re.I)
+RESOLUTION_RE=re.compile(r"已解决|已修复|解决了|修复成功|有效方案|有效做法|已恢复|resolved|fixed\b",re.I)
+VERIFIED_RE=re.compile(r"已验证|实测|验证通过|测试通过|复测通过|已确认|核实了|verified|passed",re.I)
+DECISION_RE=re.compile(r"决定|确定采用|约定|改为|改成|决策|下一步|待办|TODO|必须|禁止|不得|不允许|只能|约束|验收",re.I)
+PREF_RE=re.compile(r"偏好|喜欢|习惯|希望|更想|不喜欢|讨厌",re.I)
+_CODE_RE=re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]{1,10}[-_]?\d{3,8}|[A-Z_]*ERROR|[A-Z]+EXCEPTION)(?![A-Za-z0-9])",re.I)
+_CONDITION_RE=re.compile(r"(?:旧|新)?驱动|GPU|CPU|并发|串行|离线|在线|Windows|macOS|Linux|安卓|iOS|移动端|桌面端|旧版|新版|旧环境|新环境|本地|云端",re.I)
+_CONDITION_DISPLAY={"gpu":"GPU","cpu":"CPU","windows":"Windows","macos":"macOS","linux":"Linux","ios":"iOS"}
+
+
+def _origin(body,role=""):
+    if role:
+        return role
+    if body.startswith("回复："):
+        return "agent"
+    if body.startswith("提问："):
+        return "user"
+    return "legacy"
+
+
+def _clean_body(body):
+    return re.sub(r"^(?:提问|回复)：","",str(body or "")).strip()
+
+
+def evidence_for(body,origin="legacy",action="auto"):
+    """Return (kind, credibility 0-100, static reason). Never stores raw text."""
+    if action=="deny":
+        return ("user_denied",0,"你明确否定了这条")
+    if action=="confirm":
+        return ("user_confirmed",92,"你明确确认了这条")
+    if privacy.optout(body) or privacy.sensitive(body):
+        return ("private",0,"可能含敏感值或要求不记录，仅本机保留")
+    if origin=="agent":
+        return ("assistant_speculation",25,"助手未经用户确认，只作参考")
+    text=_clean_body(body)
+    if TENTATIVE.search(text) and not NEGATIVE.search(text):
+        return ("user_idea",35,"临时设想或待确认，不算已定事实")
+    if RESOLUTION_RE.search(text):
+        return ("resolution",76,"有效做法或已验证的解决方案")
+    if VERIFIED_RE.search(text):
+        return ("verified_fact",82,"用户记录中写明已验证或实测")
+    if FAILURE_RE.search(text):
+        return ("failure",70,"失败经验，需核对条件")
+    if DECISION_RE.search(text) or NEGATIVE.search(text):
+        return ("user_decision",85,"用户明确决定或限制")
+    if PREF_RE.search(text):
+        return ("user_preference",72,"用户偏好或习惯")
+    if origin=="manual":
+        return ("manual_statement",66,"手动记录")
+    if origin=="legacy":
+        return ("legacy_record",56,"历史记录")
+    return ("user_statement",60,"用户普通陈述")
+
+
+def refresh_evidence_for_note(db,ident):
+    row=db.execute("""SELECT n.project,n.body,coalesce(s.role,'') AS role,
+        coalesce(v.action,'auto') AS action FROM notes n
+        LEFT JOIN et_source s ON s.note=n.id LEFT JOIN et_review v ON v.note=n.id
+        WHERE n.id=?""",(ident,)).fetchone()
+    if not row:
+        db.execute("DELETE FROM et_evidence WHERE note=?",(ident,))
+        return
+    project,body,role,action=row[0],row[1],row[2],row[3]
+    kind,cred,reason=evidence_for(body,_origin(body,role),action)
+    db.execute("""INSERT OR REPLACE INTO et_evidence
+        (note,project,kind,credibility,reason,updated) VALUES(?,?,?,?,?,?)""",
+        (ident,project,kind,int(cred),reason,int(datetime.now().timestamp())))
+
+
+def condition_from(body):
+    tokens={}
+    for match in _CONDITION_RE.findall(_clean_body(body)):
+        low=match.casefold()
+        tokens[low]=_CONDITION_DISPLAY.get(low,match)
+    return "、".join(tokens[k] for k in sorted(tokens))
+
+
+def _codes(body):
+    return {m.upper() for m in _CODE_RE.findall(_clean_body(body))}
+
+
+def sync_links(db,project):
+    """Rebuild traceable failure→solution links for one project (bounded, no cross-project)."""
+    db.execute("DELETE FROM et_link WHERE project=? AND relation='failure_solution'",(project,))
+    rows=db.execute("""SELECT n.id,n.body,coalesce(s.role,'') AS role,
+        coalesce(v.action,'auto') AS action FROM notes n
+        LEFT JOIN et_source s ON s.note=n.id LEFT JOIN et_review v ON v.note=n.id
+        WHERE n.project=? ORDER BY n.id""",(project,)).fetchall()
+    fails=[]
+    fixes=[]
+    for row in rows:
+        ident,body,role,action=row[0],row[1],row[2],row[3]
+        clean=_clean_body(body)
+        if not clean:
+            continue
+        codes=_codes(clean)
+        if not codes:
+            continue
+        origin=_origin(body,role)
+        if RESOLUTION_RE.search(clean) and not (origin=="agent" and action!="confirm"):
+            fixes.append((ident,codes))
+        elif FAILURE_RE.search(clean) and not RESOLUTION_RE.search(clean):
+            fails.append((ident,codes,condition_from(body)))
+    now=int(datetime.now().timestamp())
+    for code in {c for _,cs,_ in fails for c in cs}:
+        group_f=[f for f in fails if code in f[1]]
+        group_x=[f for f in fixes if code in f[1]]
+        for f_id,_,f_cond in group_f:
+            for x_id,_ in sorted(group_x,key=lambda x:x[0],reverse=True)[:2]:
+                db.execute("""INSERT OR IGNORE INTO et_link
+                    (project,source,target,relation,condition,status,updated)
+                    VALUES(?,?,?,?,?,?,?)""",
+                    (project,f_id,x_id,"failure_solution",f_cond,"active",now))
+
+
+def link_note(db,project,ident):
+    """Incrementally link a newly saved/confirmed failure or solution to recent peers."""
+    row=db.execute("""SELECT n.body,coalesce(s.role,'') AS role,
+        coalesce(v.action,'auto') AS action FROM notes n
+        LEFT JOIN et_source s ON s.note=n.id LEFT JOIN et_review v ON v.note=n.id
+        WHERE n.id=?""",(ident,)).fetchone()
+    if not row:
+        return
+    body,role,action=row[0],row[1],row[2]
+    clean=_clean_body(body)
+    codes=_codes(clean)
+    if not codes:
+        return
+    origin=_origin(body,role)
+    new_fix=bool(RESOLUTION_RE.search(clean)) and not (origin=="agent" and action!="confirm")
+    new_fail=bool(FAILURE_RE.search(clean)) and not RESOLUTION_RE.search(clean)
+    if not (new_fix or new_fail):
+        return
+    others=db.execute("""SELECT n.id,n.body,coalesce(s.role,'') AS role,
+        coalesce(v.action,'auto') AS action FROM notes n
+        LEFT JOIN et_source s ON s.note=n.id LEFT JOIN et_review v ON v.note=n.id
+        WHERE n.project=? AND n.id<>? ORDER BY n.id DESC LIMIT 400""",(project,ident)).fetchall()
+    now=int(datetime.now().timestamp())
+    for other in others:
+        oid,obody,orole,oaction=other[0],other[1],other[2],other[3]
+        oclean=_clean_body(obody)
+        ocodes=_codes(oclean)
+        if not (codes & ocodes):
+            continue
+        o_origin=_origin(obody,orole)
+        o_fix=bool(RESOLUTION_RE.search(oclean)) and not (o_origin=="agent" and oaction!="confirm")
+        o_fail=bool(FAILURE_RE.search(oclean)) and not RESOLUTION_RE.search(oclean)
+        if new_fail and o_fix:
+            fail_id,fail_body,fix_id=ident,body,oid
+        elif new_fix and o_fail:
+            fail_id,fail_body,fix_id=oid,obody,ident
+        else:
+            continue
+        db.execute("""INSERT OR IGNORE INTO et_link
+            (project,source,target,relation,condition,status,updated)
+            VALUES(?,?,?,?,?,?,?)""",
+            (project,fail_id,fix_id,"failure_solution",condition_from(fail_body),"active",now))
+
+
+def sync_evidence(db,project=None):
+    """Backfill derived evidence and links for notes written before 0.7.0."""
+    missing=db.execute("""SELECT n.id,n.project FROM notes n
+        LEFT JOIN et_evidence e ON e.note=n.id WHERE e.note IS NULL""").fetchall()
+    projects=set()
+    for ident,proj in missing:
+        refresh_evidence_for_note(db,ident)
+        projects.add(proj)
+    for proj in projects:
+        sync_links(db,proj)
+    return len(missing)
+
+
 def decide(rows,focus="",sleep=True,current=""):
     """Build the effective projection. Raw notes and history are never rewritten."""
     now=datetime.now()
@@ -217,6 +423,7 @@ def decide(rows,focus="",sleep=True,current=""):
     project = rows[0]["project"] if rows else ""
     hidden = {r["id"] for r in rows if hidden_note(r["body"])}
     keys = project_keys(rows,project,hidden)
+    base_info={}
 
     def resolve(sentence):
         return field_of(sentence) or custom_field(setting_text(sentence,project),keys)
@@ -237,6 +444,8 @@ def decide(rows,focus="",sleep=True,current=""):
         elif origin=="agent":
             r.update(state="助手转述",reason="只作参考，没有独立核实")
         body=r["body"]
+        kind,cred,why=evidence_for(body,origin,r["action"])
+        base_info[ident]=(kind,int(cred),why)
         if ident in hidden:
             # Suppress before both conflict resolution and lexical routing. Even
             # pinned or confirmed old notes must not be used as model context.
@@ -287,6 +496,8 @@ def decide(rows,focus="",sleep=True,current=""):
         agent=source(r)=="agent" and not r["confirmed"]
         if r["state"]=="仅本机":
             pass
+        elif r["action"]=="deny":
+            r.update(state="已否定",reason="你明确否定了这条，原文仍保留，可恢复自动判断")
         elif r["action"]=="mute":
             r.update(state="已忽略",reason="你选择了不再带上，仍可恢复")
         elif r["state"]!="已休眠":
@@ -329,7 +540,30 @@ def decide(rows,focus="",sleep=True,current=""):
                     state="部分保留"
                     reason+="，其他句子照常判断"
                 r.update(state=state,reason=reason)
-        out.receipt.append({k:r[k] for k in ("id","state","reason","origin","action")})
+        kind,cred,why=base_info.get(ident,("user_statement",50,""))
+        state=r["state"]
+        if state=="仅本机":
+            kind,cred="private",0
+        elif state in ("已否定","已忽略"):
+            kind,cred="user_denied",0
+        elif state=="已替代":
+            kind,cred="obsolete_decision",min(cred,15)
+        elif state=="待确认":
+            kind,cred="pending_conflict",min(cred,35)
+        elif state=="待核实":
+            kind,cred="unverified",min(cred,30)
+        elif state=="助手转述":
+            kind,cred="assistant_speculation",min(cred,25)
+        elif state=="已休眠":
+            cred=min(cred,45)
+        elif state in ("当前决定","已确认"):
+            cred=max(cred,85)
+            if kind in ("user_statement","legacy_record","manual_statement"):
+                kind="user_decision"
+        r["credibility"]=int(cred)
+        r["evidence_kind"]=kind
+        r["evidence_reason"]=why
+        out.receipt.append({k:r[k] for k in ("id","state","reason","origin","action","credibility","evidence_kind","evidence_reason")})
         if kept:
             r["body"]="\n".join(kept)
             if r["state"]=="已唤醒":

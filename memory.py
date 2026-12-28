@@ -1,5 +1,6 @@
 """Derived labels and project-local incident recall. No extra copies of note text."""
 import re
+import sqlite3
 import ledger
 
 SCHEMA = ledger.SCHEMA + """
@@ -56,6 +57,13 @@ def recall(db,project,focus="",reuse=True,current=""):
     outcomes={}
     paired=set()
     seen=set()
+    links={}
+    try:
+        for source,target,condition in db.execute("""SELECT source,target,condition FROM et_link
+                WHERE project=? AND relation='failure_solution' AND status='active'""",(project,)):
+            links[(source,target)]=condition
+    except sqlite3.Error:
+        links={}
     tokens=[s.casefold() for s in re.split(r"[,，\s]+",focus) if len(s)>=2 and s not in {"失败","问题","出现","做法","通过","解决","复测","之前","报错","测试","有效","错误","方案","上次","修复","之前的"}]
     for pos,row in enumerate(notes):
         item=dict(row)
@@ -82,7 +90,11 @@ def recall(db,project,focus="",reuse=True,current=""):
                     fix=outcomes[code]
                     if hits or not tokens or any(t in fix["body"].casefold() for t in tokens):
                         paired.add(code)
-                        fix["body"]="【后续做法，先核对条件】"+fix["body"]
+                        condition=links.get((item["id"],fix["id"]),"")
+                        if condition and "【适用条件：" not in fix["body"]:
+                            fix["body"]="【适用条件："+condition+"】"+fix["body"]
+                        if "【后续做法，先核对条件】" not in fix["body"]:
+                            fix["body"]="【后续做法，先核对条件】"+fix["body"]
                         item["body"]="【历史原因，已有后续做法】"+body
                     else:
                         continue
@@ -97,4 +109,3 @@ def recall(db,project,focus="",reuse=True,current=""):
             or i["issue"] in paired or not i["issue"]
             or any(t in i["body"].casefold() for t in tokens)]
     return items
-

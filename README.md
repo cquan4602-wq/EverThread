@@ -1,6 +1,16 @@
-# ∞ EverThread · 0.6.4（候选版）
+# ∞ EverThread · 0.7.0（开发版）
 
 **同一个聊天窗口，也可以有各自独立的相处方式。** 本地会话记忆工作台，支持个性化与按预算抽取上下文。Python 3.10+ · SQLite · MIT · 运行只用标准库。
+
+## 0.7.0 · 自适应记忆
+
+- **动态别名**：明确说过「EverThread，就那个小记忆插件」后，再说「小记忆那个项目」可以接上；同一段对话重复声明不重复加分，助手回复、隐私跳过内容不参与学习。多个项目共用同一称呼时暂停使用该称呼；说「不是这个项目」会降低/撤销刚才用到的别名。
+- **别名管理**：`python everthread.py aliases` 查看学习到的称呼、可信度与证据计数；`... aliases --action delete --project EverThread --alias 小记忆插件` 删除，`... aliases --action reset`（可加 `--project`）重置；面板「自动记忆」里可关闭「自动学习项目简称」。
+- **可信度与关联**：每条记忆带来源/证据类型和可信度（`list` / 回执 JSON 可见）；用户确认提高可信度，助手未确认的「已完成/已验证」只算低可信参考；新增「否定这条」动作，原文仍保留、可恢复自动判断。
+- **失败经验关联**：同项目、同错误码的失败记录与后续有效做法写入 `et_link`，按需带上适用条件（如旧驱动、GPU 并发）；跨项目不串联，未核实的助手声明不当作已验证方案。
+- **隐私收尾**：用户提示词仍严格检查；助手回复中的普通代码片段（多个花括号）和示例 JSON（`example`/`demo` 占位值）不再被误当作凭据，真实密钥/令牌仍然拦截。新增别名/证据表只保存元信息和哈希证据，不保存原文。
+
+本版优先完成**自适应别名**与**可信度/关联**两个阶段；完整的增量上下文（Phase 3）与自动别名学习准确率的大规模盲测尚未完成，详见 [REVIEW-0.7.0.md](REVIEW-0.7.0.md)。
 
 ## 说得随意一点，也别把项目弄混
 
@@ -138,6 +148,7 @@ python -X utf8 long_test.py            # 长对话多档预算测试
 python -X utf8 compare.py              # adaptive 上下文对比
 python -X utf8 independent_eval.py     # 56 例固定样本
 python -X utf8 audit_boundaries.py     # 37 项隐私、路由、改口和备份检查
+python -X utf8 bench_scale.py          # 可选：100/1000/10000 条虚构记忆规模基准
 ```
 
 GitHub Actions 工作流位于 `.github/workflows/ci.yml`，在 `main`、`fix/**`、`feat/**` 推送及 PR 时于 Ubuntu 22.04 / Windows / macOS 15 Intel（Python 3.10 / 3.11 / 3.12 / 3.13 + Node 22）运行上述全部检查。欢迎用虚构对话提交可复现的 issue；贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题见 [SECURITY.md](SECURITY.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。

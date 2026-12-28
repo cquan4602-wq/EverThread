@@ -80,6 +80,9 @@ def compact(name, profile, notes, focus="", *, adaptive=False):
                 important=max(3,important)
             if note.get("confirmed") or note.get("wake"):
                 important=max(2,important)
+            credibility=int(note.get("credibility",50))
+            if credibility>=90:
+                important=max(important,2)
             priority=(note["pinned"],important,hits,note["id"],-pos)
             item = (priority, note["id"], pos, sentence)
             if sentence not in candidates or priority > candidates[sentence][0]:
