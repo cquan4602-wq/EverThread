@@ -13,7 +13,10 @@ async function ask(payload) {
       env:{...process.env,EVERTHREAD_HOME:cfg.home}
     }, (err,out)=>{
       if(err){ resolve({ok:false,context:''}); return }
-      try { resolve({ok:true,context:JSON.parse(out).hookSpecificOutput?.additionalContext || ''}) }
+      try {
+        const response=JSON.parse(out)
+        resolve({ok:!response.retryable,context:response.hookSpecificOutput?.additionalContext || ''})
+      }
       catch { resolve({ok:false,context:''}) }
     })
     child.stdin.on('error',()=>{})
@@ -31,34 +34,33 @@ export function apply(ctx) {
   ctx.on('agent/pre-step',async ({agent,turn,messages},next)=>{
     const session=agent.session
     try {
-      const user=messages.filter(m=>m.source?.kind==='user')
-      const lastUser=user.at(-1)
-      if(lastUser && lastUser.id!=null && turn!=null && session?.id){
+      const lastUser=messages.filter(m=>m.source?.kind==='user').at(-1)
+      let state=states.get(session)
+      if(state && (state.turn!==turn || (lastUser && lastUser.id==null))){
+        states.delete(session)
+        state=undefined
+      }
+      if(lastUser?.id!=null && turn!=null && session?.id){
         const key=String(turn)+':'+lastUser.id
-        const previous=states.get(session)
-        // One turn can have several steps (model -> tool -> model ...).
-        // The bridge only answers the first step, so keep that packet for
-        // every remaining step of the same turn. A new user message or a new
-        // turn has a different key and starts with a fresh state. Concurrent
-        // pre-step calls for the same key share one in-flight request.
-        const state=previous?.key===key ? previous : {turn,context:'',answer:'',key,fetched:false,pending:null}
-        states.set(session,state)
-        if(!state.fetched){
-          if(!state.pending){
-            state.pending=ask({session_id:session.id,turn_id:state.key,
-              hook_event_name:'UserPromptSubmit',prompt:textOf(lastUser)}).then(res=>{
-              state.pending=null
-              if(res.ok){
-                state.context=res.context
-                state.fetched=true
-              } else {
-                state.context=''
-              }
-            })
-          }
-          await state.pending
+        if(state?.key!==key){
+          state={turn,key,context:'',answer:'',pending:null,attempts:0,
+                 request:{session_id:session.id,turn_id:key,
+                          hook_event_name:'UserPromptSubmit',prompt:textOf(lastUser)}}
+          states.set(session,state)
         }
       }
+      // The host can send an empty claimed-message batch after a tool call.
+      // Retry once at the next step, not within the failed step. An intentional
+      // empty result is final. Never resend the user prompt on every step.
+      if(state?.request && !state.pending){
+        const current=state
+        current.attempts++
+        current.pending=ask(current.request).then(res=>{
+          if(res.ok) current.context=res.context
+          if(res.ok || current.attempts>=2) current.request=null
+        }).finally(()=>{ current.pending=null })
+      }
+      if(state?.pending) await state.pending
     } catch { states.delete(session) }
     return next()
   })

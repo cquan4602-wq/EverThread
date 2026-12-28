@@ -22,6 +22,7 @@ class DshPluginTests(unittest.TestCase):
         lines = [line for line in proc.stdout.splitlines() if line.strip().startswith("{")]
         result = json.loads(lines[-1])
         for key in (
+            "lock_recovery",
             "step1_has_memory",
             "step2_has_memory",
             "stop_saved_reply",

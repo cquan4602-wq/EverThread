@@ -7,7 +7,7 @@
 //
 // Usage: node test_dsh_plugin.mjs <empty-home-dir> <python-executable>
 // Prints one JSON line; exits non-zero when any check fails.
-import { execFileSync } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -120,7 +120,42 @@ const steer2 = {id: 'su-2', source: {kind: 'user'}, content: [{type: 'text', tex
 await preStep({agent: steerAgent, turn: 3, messages: [steer1, steer2]}, next)
 const steerOut2 = contextConfig.text({agent: steerAgent, session: steerSession}) || ''
 
+// Hold a real SQLite write lock beyond the bridge deadline. Step two
+// receives no new user message, as with the DSH next-step inbox.
+const locker=spawn(python, ['-u','-c',`
+import sqlite3,sys
+db=sqlite3.connect(sys.argv[1])
+db.execute("BEGIN IMMEDIATE")
+print("locked",flush=True)
+sys.stdin.readline()
+db.rollback()
+db.close()
+`, join(home,'memory.db')],{stdio:['pipe','pipe','inherit']})
+const closed=new Promise(resolve=>locker.once('close',resolve))
+const retryAgent={session:{id:'retry-db'}}
+const retryContext=()=>contextConfig.text({agent:retryAgent}) || ''
+let blocked
+try {
+  await new Promise((resolve,reject)=>{
+    locker.stdout.once('data', data=>String(data).includes('locked')?resolve():reject(Error('lock')))
+    locker.once('error',reject)
+    locker.once('exit',()=>reject(Error('locker exited')))
+  })
+  await preStep({agent:retryAgent,turn:1,messages:[userMsg]}, next)
+  blocked=retryContext()
+} finally {
+  locker.stdin.end('release\n')
+  await closed
+}
+await preStep({agent:retryAgent,turn:1,messages:[]}, next)
+const recovered=retryContext()
+await preStep({agent:retryAgent,turn:1,messages:[]}, next)
+const retained=retryContext()
+await preStep({agent:retryAgent,turn:2,messages:[]}, next)
+const emptyNext=retryContext()
+
 const checks = {
+  lock_recovery: !blocked && recovered.includes('四帧') && retained===recovered && !emptyNext,
   step1_has_memory: step1.includes('四帧'),
   step2_has_memory: step2.includes('四帧'),
   stop_saved_reply: stopSaved,

@@ -1,5 +1,6 @@
 import json, os, re, sys, sqlite3, webbrowser, secrets
-import hashlib, platform, shutil, subprocess
+import hashlib, platform, shutil, subprocess, tempfile
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -468,44 +469,35 @@ def backup_db(out_path, home=None):
         raise ValueError("源数据库 memory.db 不存在，未创建空备份")
     target = _backup_target(out_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    src = dst = None
-    try:
-        src = connect_db(home=base, migrate_journal=False)
-        dst = sqlite3.connect(str(target))
-        src.backup(dst)
-        dst.commit()
-        dst.execute("PRAGMA journal_mode=DELETE").fetchone()
-        row = dst.execute("PRAGMA integrity_check").fetchone()
-        integrity = row[0] if row else ""
-        notes = 0
-        try:
-            notes = int(dst.execute("SELECT COUNT(*) FROM notes").fetchone()[0])
-        except sqlite3.Error:
-            notes = 0
-        if integrity != "ok":
-            raise RuntimeError("备份完整性检查失败")
-        dst.close(); dst = None
-        src.close(); src = None
-        for suffix in ("-wal", "-shm", "-journal"):
-            extra = Path(str(target) + suffix)
-            if extra.exists():
-                extra.unlink()
-        return {"path": str(target), "size_bytes": target.stat().st_size, "notes": notes, "integrity": integrity}
-    except Exception:
-        if dst is not None:
-            try: dst.close()
-            except Exception: pass
-        if src is not None:
-            try: src.close()
-            except Exception: pass
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            try:
-                artifact = Path(str(target) + suffix)
-                if artifact.exists():
-                    artifact.unlink()
-            except OSError:
-                pass
-        raise
+    suffixes = ("-wal", "-shm", "-journal")
+
+    def check_destination():
+        if any(target.resolve() == Path(str(dbfile.resolve()) + suffix) for suffix in suffixes):
+            raise ValueError("请勿将备份路径设为正在使用的数据库辅助文件。")
+        if any(os.path.lexists(str(target)+suffix) for suffix in ("", *suffixes)):
+            raise ValueError("目标或同名辅助文件已存在，请另选备份名。")
+
+    check_destination()
+    # SQLite must never open the public target: even opening it may modify an
+    # unrelated hot journal. Only clean up the staging directory that we own.
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".et-backup-") as td:
+        staged = Path(td)/"snapshot.db"
+        with closing(connect_db(home=base, migrate_journal=False)) as src, \
+                closing(sqlite3.connect(staged)) as dst:
+            src.backup(dst)
+            if dst.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                raise RuntimeError("无法生成独立备份文件")
+            if dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError("备份完整性检查失败")
+            notes = dst.execute("SELECT COUNT(*) FROM notes").fetchone()[0] if "notes" in _table_names(dst) else 0
+        size = staged.stat().st_size
+        check_destination()
+        # Atomic no-replace publication. Never unlink a path in the output folder.
+        if os.name == "nt":
+            os.rename(staged, target)  # On Windows an existing destination is an error.
+        else:
+            os.link(staged, target)
+    return {"path": str(target), "size_bytes": size, "notes": notes, "integrity": "ok"}
 
 
 key = secrets.token_hex(24)

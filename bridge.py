@@ -368,7 +368,7 @@ def _trace_error(everthread, client, event, t0, exc):
         return
     db=None
     try:
-        db=sqlite3.connect(str(dbfile), timeout=1)
+        db=sqlite3.connect(str(dbfile), timeout=0.1)
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='et_trace'").fetchone() is None:
             return
         with db:
@@ -417,6 +417,10 @@ def main():
         if result:
             output={"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":result}}
     except Exception as exc:
+        # The DSH helper is private to this connector. A failed read is not
+        # the same as an intentional empty response (e.g. opt-out or dedup).
+        if client=="DeepSeek Harness" and isinstance(exc,sqlite3.OperationalError):
+            output={"retryable":True}
         print(f"EverThread: skipped this turn ({type(exc).__name__})",file=sys.stderr)
         try:
             _trace_error(everthread, client, event, t0, exc)
