@@ -1,3 +1,9 @@
+# 0.6.3 · 诊断轨迹、只读自检与在线热备份
+
+- 新增 `et_trace`（仅元信息、最近 200 条）、`doctor`（严格只读自检）、`backup`（SQLite 在线热备份、`integrity_check`、拒绝覆盖）。用法和边界见 README 的“只读自检与在线备份”，改动与复现见 [REVIEW-0.6.3.md](REVIEW-0.6.3.md)。
+- 回归：**74 项 unittest 通过**（原 60 项保留，新增 `test_doctor.py` 14 项）；`audit_memory.py` 15/15；`casual_test.py` Codex 19/19、DeepSeek Harness 19/19；`long_test.py` 256/400/800/1200 四档均 `[]`（398/494/494/494 字符）；`compare.py` adaptive 1336→416 字符、6/6；`independent_eval.py` 54/56、误判 0，仅余已知的 route-07 / route-11 两条路由漏判。
+- 已同步版本标识到 0.6.3：README、`dsh/package.json`、`connect.py` 安装标记（连接器目录仍为 `connector-0.6`，不改变安装逻辑/布局）。
+
 # 0.6.2 开发中（未发布）· 多步调用、独立评测、隐私与存储稳定性
 
 > 本分支只做审查修复，未合并 main、未推送 GitHub，也没有替换用户目录中已安装的 connector-0.6。

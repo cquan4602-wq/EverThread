@@ -237,6 +237,12 @@ class DoctorTraceBackupTests(unittest.TestCase):
         self.assertEqual((row["outcome"], row["project"], row["packet_chars"]), ("write_only", "宠物", 0))
         et.run("auto", settings={"recall": True})
 
+        # stray Stop without a matching UserPromptSubmit turn gets its own outcome
+        self.send("", 99, sid="s-stray", stop=True, reply="无人认领的回复")
+        row = self.last_trace()
+        self.assertEqual((row["event"], row["outcome"], row["project"], row["packet_chars"]),
+                         ("Stop", "skipped_no_turn", "", 0))
+
         # reference_pick: two recent projects in one thread -> numbered choices
         self.send("宠物现在什么颜色", 1, sid="s-ref")
         self.send("网站现在什么颜色", 2, sid="s-ref")
@@ -343,6 +349,41 @@ class DoctorTraceBackupTests(unittest.TestCase):
             et.backup_db(orphan, home=missing_home)
         self.assertFalse(orphan.exists())
         self.assertFalse(missing_home.exists())
+
+    def test_backup_legacy_source_keeps_journal_mode(self):
+        home = self.root / "legacy-src"
+        home.mkdir()
+        dbfile = home / "memory.db"
+        raw = sqlite3.connect(dbfile)
+        try:
+            raw.executescript("""
+                CREATE TABLE projects(name TEXT PRIMARY KEY, tags TEXT);
+                CREATE TABLE notes(id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT, body TEXT, stamp TEXT);
+                INSERT INTO projects VALUES('旧项目','');
+                INSERT INTO notes(project,body,stamp) VALUES('旧项目','旧记录一','2026-01-01 00:00:00');
+                INSERT INTO notes(project,body,stamp) VALUES('旧项目','旧记录二','2026-01-02 00:00:00');
+            """)
+            self.assertEqual(raw.execute("PRAGMA journal_mode").fetchone()[0].lower(), "delete")
+        finally:
+            raw.close()
+        outdir = self.root / "legacy-backup-out"
+        outdir.mkdir()
+        result = et.backup_db(outdir, home=home)
+        self.assertEqual(result["integrity"], "ok")
+        self.assertEqual(result["notes"], 2)
+        target = Path(result["path"])
+        self.assertTrue(target.is_file())
+        self.assertEqual([p.name for p in outdir.iterdir()], [target.name])
+        raw = sqlite3.connect(dbfile)
+        try:
+            self.assertEqual(raw.execute("PRAGMA journal_mode").fetchone()[0].lower(), "delete")
+            self.assertEqual(raw.execute("SELECT COUNT(*) FROM notes").fetchone()[0], 2)
+            self.assertEqual(raw.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='et_trace'").fetchone()[0], 0)
+        finally:
+            raw.close()
+        self.assertFalse((home / "memory.db-wal").exists())
+        self.assertFalse((home / "memory.db-shm").exists())
 
     # ---- 8. legacy DB: doctor is read-only, list upgrades ----------------
     def test_legacy_db_doctor_readonly_then_list_upgrades(self):

@@ -304,7 +304,7 @@ def bridge(db, client, event):
             trace("skipped_disabled", reason="write_disabled")
             return ""
         if not record:
-            trace("skipped_dup_turn", reason="no_turn_record")
+            trace("skipped_no_turn", reason="no_turn_record")
             return ""
         if record[1]:
             trace("skipped_dup_turn", project=record[0], reason="already_done")

@@ -1,6 +1,12 @@
-# ∞ EverThread · 0.6.1 Alpha
+# ∞ EverThread · 0.6.3
 
 **同一个聊天窗口，也可以有各自独立的相处方式。** 本地会话记忆工作台，支持个性化与按预算抽取上下文。Python 3.10+ · SQLite · MIT · 运行只用标准库。
+
+## 0.6.3 · 可诊断、可自检、可备份
+
+- 新增 `et_trace` 元信息诊断轨迹（只记结果码、命中项目、包字符数、耗时等，不记正文或原始会话 id；保留最近 200 条）。
+- 新增只读自检 `python everthread.py doctor [--json]` 与在线热备份 `python everthread.py backup --out <路径>`，用法与边界见下文“只读自检与在线备份”。
+- 延续 0.6.2 的修复：DSH 多步工具调用保留记忆、隐私过滤区分正常开发讨论与疑似凭据、只读路径不抢写锁、SQLite WAL 稳定性。
 
 ## 0.6.1 · 插一句闲聊，回来还能接上
 
@@ -125,4 +131,4 @@ python -X utf8 compare.py              # adaptive 上下文对比
 python -X utf8 independent_eval.py     # 56 例固定样本（当前 2 条已知路由漏判，退出码 1）
 ```
 
-GitHub Actions 工作流位于 `.github/workflows/ci.yml`，在 `main` 与 `fix/**` 推送及 PR 时于 Ubuntu 22.04 / Windows / macOS（Python 3.10 / 3.12 / 3.13 + Node 22）运行上述全部检查。欢迎用虚构对话提交可复现的 issue。
+GitHub Actions 工作流位于 `.github/workflows/ci.yml`，在 `main`、`fix/**`、`feat/**` 推送及 PR 时于 Ubuntu 22.04 / Windows / macOS（Python 3.10 / 3.12 / 3.13 + Node 22）运行上述全部检查。欢迎用虚构对话提交可复现的 issue；贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题见 [SECURITY.md](SECURITY.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。

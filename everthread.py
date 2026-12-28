@@ -12,13 +12,16 @@ DB_TIMEOUT = 10
 SCHEMA_VERSION = 2
 
 
-def connect_db(timeout=None, home=None):
+def connect_db(timeout=None, home=None, migrate_journal=True):
     """Open memory.db with settings that tolerate concurrent hook processes.
 
     WAL lets a hook write while the panel (or another hook) is reading. WAL is
     saved in the database file, so an existing memory.db is upgraded in place
     without touching any rows. busy_timeout gives a concurrent writer time to
     finish instead of failing immediately with "database is locked".
+
+    With migrate_journal=False the connection never changes the source's
+    journal mode (used by backup so a legacy rollback-mode DB stays untouched).
     """
     wait = DB_TIMEOUT if timeout is None else timeout
     base = HOME if home is None else Path(home)
@@ -30,7 +33,7 @@ def connect_db(timeout=None, home=None):
         try:
             row = db.execute("PRAGMA journal_mode").fetchone()
             mode = (row[0] if row else "").lower()
-            if mode != "wal":
+            if migrate_journal and mode != "wal":
                 row = db.execute("PRAGMA journal_mode=WAL").fetchone()
                 mode = (row[0] if row else "").lower()
         except sqlite3.OperationalError:
@@ -461,7 +464,7 @@ def backup_db(out_path, home=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     src = dst = None
     try:
-        src = connect_db(home=base)
+        src = connect_db(home=base, migrate_journal=False)
         dst = sqlite3.connect(str(target))
         src.backup(dst)
         dst.commit()

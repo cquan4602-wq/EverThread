@@ -43,7 +43,8 @@
   | UserPromptSubmit | `injected` / `dedup` | 有新记忆包 / 自适应跳过重复包；`project` 为命中项目；`dedup` 的 `packet_chars=0` |
   | Stop | `saved_reply` | 回复正常保存；`project` 为对应用户提问的项目 |
   | Stop | `skipped_reply_secret` | 回复含疑似凭据，不保存；`project=""` |
-  | Stop | `skipped_dup_turn` | 没有对应 turn 记录（`no_turn_record`，`project=""`）或已经处理过（`already_done`，`project` 为原项目） |
+  | Stop | `skipped_dup_turn` | 已经处理过（`already_done`，`project` 为原项目） |
+  | Stop | `skipped_no_turn` | 没有对应 turn 记录（`no_turn_record`，`project=""`；收尾时从 `skipped_dup_turn` 拆出，避免闲聊产生的孤立 Stop 撑高 doctor 的重复计数） |
   | Stop | `skipped_empty` | 回复为空；`project` 为原项目 |
   | 两者 | `error` | 由 `bridge.main()` 捕获异常后尽力写入，`reason` 仅为异常类名 |
 
@@ -65,11 +66,11 @@
 - 新增在线热备份 `backup_db(out_path, home=None)` 与 `_backup_target`：
   - 源 `memory.db` 不存在直接 `ValueError`，不创建空库。
   - `out` 是已存在目录 → 目标为 `<out>/memory-backup-<YYYYMMDD-HHMMSS>.db`；`out` 是已存在文件 → `ValueError` 拒绝覆盖；不存在的路径视为新文件名（自动建必要父目录）。
-  - `connect_db(home=...)` 打开源连接，`src.backup(dst)` 用 SQLite 原生在线备份 API 写出单个 `.db`；对目标 `dst.commit()`、`PRAGMA journal_mode=DELETE` 使产物自包含（不依赖 `-wal`/`-shm`），然后 `PRAGMA integrity_check` 必须为 `"ok"`，并统计目标 `notes` 行数；任何失败会关闭连接并删除坏产物及附属文件。
+  - `connect_db(home=..., migrate_journal=False)` 打开源连接（不把旧 rollback 源库原地切到 WAL），`src.backup(dst)` 用 SQLite 原生在线备份 API 写出单个 `.db`；对目标 `dst.commit()`、`PRAGMA journal_mode=DELETE` 使产物自包含（不依赖 `-wal`/`-shm`），然后 `PRAGMA integrity_check` 必须为 `"ok"`，并统计目标 `notes` 行数；任何失败会关闭连接并删除坏产物及附属文件。
   - 返回 `{"path": str(target), "size_bytes": ..., "notes": ..., "integrity": "ok"}`。
 - CLI：`op` 增加 `doctor`、`backup`，新增 `--json`、`--out`；`doctor [--json]` 在任何真实库操作前直接调用 `doctor()` 并 `sys.exit(0)`（即使库不存在也退出 0）；`backup --out <path>` 调 `backup_db`，失败打印中文错误并退出 1，成功打印 JSON；`--json` 仅用于 doctor，`--out` 仅用于 backup。
 
-### 3. `test_doctor.py`（新增，13 个测试，73 项总测试）
+### 3. `test_doctor.py`（新增，最终 14 个测试，74 项总测试）
 
 | 测试 | 覆盖 |
 |---|---|
@@ -77,7 +78,8 @@
 | `test_doctor_json_initialized_db_hides_bodies` | 初始化库 `--json` 可解析、五个顶层键齐全、`user_version==2`、`schema_ready==true`、输出不含笔记正文哨兵和假凭据 |
 | `test_doctor_connector_hashes` | 复制 10 个接入文件到伪 connector-0.6；篡改 `bridge.py` 标 `outdated`、删除 `index.html` 标 `missing`、其余 8 项 `match` 且哈希一致、短哈希 12 位 |
 | `test_trace_outcomes_project_and_packet_chars` | 9 种必测结果码：injected、dedup、skipped_optout、skipped_secret、skipped_no_match、skipped_ambiguous、skipped_aside、saved_reply、skipped_reply_secret；断言 outcome/project/packet_chars 与 thread=digest(sid) |
-| `test_trace_additional_outcomes` | skipped_empty、skipped_toolong、skipped_paused、skipped_disabled、skipped_dup_turn（同 turn 第二次）、skipped_pause_cmd、write_only、reference_pick |
+| `test_trace_additional_outcomes` | skipped_empty、skipped_toolong、skipped_paused、skipped_disabled、skipped_dup_turn（同 turn 第二次）、skipped_pause_cmd、write_only、skipped_no_turn（孤立 Stop）、reference_pick |
+| `test_backup_legacy_source_keeps_journal_mode` | 只有 projects+notes 的 delete 模式旧库：热备份成功后源库日志模式仍为 `delete`、不生成 `-wal`/`-shm`、不建 `et_trace`、记录条数不变；备份产物 `integrity=ok`、`notes=2`、单文件 |
 | `test_trace_retention_keeps_latest_200` | 225 次 bridge 后 et_trace 恰为 200 条，id 递增，保留最大 id |
 | `test_trace_and_doctor_never_leak_text_or_secrets` | prompt / reply / 凭据 / 笔记正文哨兵均不出现在 et_trace 任意列与 doctor --json 输出；原始 session id 不入库（只有 digest） |
 | `test_backup_hot_integrity_and_refuse_overwrite` | 另一连接持有 `BEGIN IMMEDIATE` + 未提交写入、读事务快照仍开着时执行热备份：单文件、integrity ok、notes 只含已提交的 3 条（未提交内容不在备份中）；已存在文件/目录时间戳拒绝覆盖；显式新文件路径可用；源库不存在时报 ValueError 且不建文件/目录 |
@@ -97,7 +99,7 @@
 
 | 验收项 | 结果 |
 |---|---|
-| `python -X utf8 -m unittest -v` | **Ran 73 tests in 20.364s，OK**（退出码 0；原 60 项未删改，新增 13 项）；`test_doctor` 单独运行为 Ran 13 tests in 7.302s OK |
+| `python -X utf8 -m unittest -v` | **Ran 74 tests in 16.017s，OK**（退出码 0；原 60 项未删改，新增 14 项）；`test_doctor` 单独运行为 Ran 14 tests in 5.500s OK |
 | `python -X utf8 audit_memory.py` | **15/15** |
 | `python -X utf8 casual_test.py` | **Codex 19/19；DeepSeek Harness 19/19** |
 | `python -X utf8 long_test.py` | **256/400/800/1200 四档均 `[]`**（398 / 494 / 494 / 494 字符） |
@@ -127,10 +129,10 @@
 
 1. **`error` 轨迹是尽力而为，且补丁后不创建空库**：经 `bridge.main()` 的异常在回滚后由 `_trace_error` 用独立连接补写 `error` 行（`reason` 为异常类名）。`_trace_error` 现在先确认 `HOME/memory.db` 已存在且 et_trace 表存在，否则直接返回——不会为错误记录新建目录/空库，也不会在旧库缺表时白开连接；已有库的 `error` 行写入已有专门单测（见上表）。若数据库被锁死或磁盘不可写，补写仍可能失败并被忽略；直接调用 `bridge.bridge()` 抛异常时由调用方事务回滚，不会留下 `error` 行。
 2. **`doctor` 的 `synchronous` 字段与锁容忍**：它是在只读连接上执行 `PRAGMA synchronous` 得到的值（默认 `2=FULL`），不是某个钩子写连接上的 `NORMAL`；因为 `synchronous` 是连接级设置，JSON 里只能如实报告当前只读连接的值。只读连接现在设置 `PRAGMA busy_timeout=1000`，对尚未切 WAL 且恰有短写锁的旧 delete 库会先等最多约 1 秒再报告错误；仍不保证面对永久锁/损坏库能成功诊断，此类情况只在 `database.error` 记录异常类名，其余字段保持默认。
-3. **轨迹口径选择**：Stop 没有对应 turn 记录时记 `skipped_dup_turn`（`reason=no_turn_record`）；已经是第二次 Stop 记 `skipped_dup_turn`（`reason=already_done`）；`skipped_empty` / `skipped_dup_turn` 在已知项目时 `project` 保留原项目（隐私类仍为空）。`packet_chars` 只在 `injected` 时非零，`dedup` 即使仍返回 `PLAIN` 也为 0。裁剪用 `id <= MAX(id)-200`，`AUTOINCREMENT` 有空洞时可能少于 200 条，但最新 rows 不会被删。
-4. **备份边界**：`backup_db` 调用 `connect_db(home=...)` 打开源连接，因此如果源库原来是旧的 rollback-journal 模式，备份行为会像正常打开一样把源库原地切换到 WAL 并设 `synchronous=NORMAL`（非只读操作；`doctor` 才承诺严格只读）。对损坏数据库、磁盘满、目标目录无权限、同一秒内重复向目录输出同名备份的异常路径没有逐一单元测试（已有完整性校验失败删除产物的代码路径，但未构造损坏场景验证）；`PRAGMA integrity_check` 只确认 SQLite 结构完整，不证明备份不含敏感数据（备份就是完整数据库，应按敏感文件保管）。
+3. **轨迹口径选择**：Stop 没有对应 turn 记录时记独立的 `skipped_no_turn`（`reason=no_turn_record`，收尾时从 `skipped_dup_turn` 拆出）；已经是第二次 Stop 记 `skipped_dup_turn`（`reason=already_done`）；`skipped_empty` / `skipped_dup_turn` 在已知项目时 `project` 保留原项目（隐私类仍为空）。`packet_chars` 只在 `injected` 时非零，`dedup` 即使仍返回 `PLAIN` 也为 0。裁剪用 `id <= MAX(id)-200`，`AUTOINCREMENT` 有空洞时可能少于 200 条，但最新 rows 不会被删。
+4. **备份边界**：`backup_db` 现在用 `connect_db(home=..., migrate_journal=False)` 打开源连接，旧 rollback-journal 源库在备份时不会再被切到 WAL（见 `test_backup_legacy_source_keeps_journal_mode`）。对损坏数据库、磁盘满、目标目录无权限、同一秒内重复向目录输出同名备份的异常路径没有逐一单元测试（已有完整性校验失败删除产物的代码路径，但未构造损坏场景验证）；`PRAGMA integrity_check` 只确认 SQLite 结构完整，不证明备份不含敏感数据（备份就是完整数据库，应按敏感文件保管）。非 EverThread 空库缺 `notes` 表时仍返回 `notes: 0`（仅计数，不报错）。
 5. **只测了本机环境**：仅 Windows + Python 3.15.2 + Node v22.22.2 实测；未在 Python 3.10–3.14、macOS、Linux 上跑新测试。`test_doctor.py` 的旧库 mtime 不变断言、热备份活跃事务时序在慢速/特殊文件系统 CI 上可能需要注意；本分支未推送，CI 尚未实际运行。
-6. **范围约束保持**：未改隐私、路由、改口规则、未改面板/连接器安装逻辑、未做导入/清理/LLM；`independent_eval.py` 仍是 54/56（route-07、route-11 两条已知漏判未修），这是任务书要求保持的基线。版本号/安装脚本里的 0.6.1 标识未在本分支统一改动。
+6. **范围约束保持**：未改隐私、路由、改口规则、未改面板/安装逻辑、未做导入/清理/LLM；`independent_eval.py` 仍是 54/56（route-07、route-11 两条已知漏判未修），这是任务书要求保持的基线。版本标识已统一到 0.6.3（README、`dsh/package.json`、`connect.py` 的安装标记字符串——仅版本字符串，安装逻辑与 `connector-0.6` 目录布局未变）。
 7. **隔离状态**：所有验证使用临时 `EVERTHREAD_HOME`；真实 `~/.everthread/memory.db`、`~/.everthread/connector-0.6` 未读取/未替换；未合并 main、未推送 GitHub。分支：`feat/0.6.3-doctor-trace-backup`。
 
 ## 四、提交后复核补丁：`_trace_error` 误建空库 + doctor 读锁等待
@@ -156,3 +158,19 @@ memory.db size: 4096
   - `test_bridge_main_error_writes_error_trace_for_existing_db`：初始化隔离库后同样触发错误；断言 `et_trace` 新增且仅新增一行 `event=UserPromptSubmit, outcome=error, project="", reason=RuntimeError, packet_chars=0`，`thread=digest(session_id)`，原始 session_id/turn_id/prompt 哨兵不出现在行内或 stderr。
 
 **修复后复测**：同一复现脚本输出 `stdout: {}`、`stderr: EverThread: skipped this turn (RuntimeError)`、`home exists after: False`、`memory.db exists after: False`；`test_doctor` Ran 13 tests OK；全量 `unittest` Ran 73 tests OK；audit_memory 15/15、casual_test 双端 19/19、long_test 四档 `[]`、compare 6/6、independent_eval 仍 54/56（仅 route-07/route-11，误判 0）。改动只在本地分支 `feat/0.6.3-doctor-trace-backup`；未合并 main、未推送 GitHub、未触碰真实 `~/.everthread` 与已安装 connector。
+
+## 五、收尾完善（按成熟度清单在本地可完成的部分，最终状态）
+
+> 前文第三、四节中的测试数字是当时记录；最终数字以本节为准。
+
+- **孤立 Stop 口径**：Stop 没有对应 turn 记录时不再计入 `skipped_dup_turn`，改为独立的 `skipped_no_turn`（`reason=no_turn_record`，`project=""`）；doctor 的 summary 不再被闲聊产生的孤立 Stop 撑高重复计数。`test_trace_additional_outcomes` 增补断言，枚举范围随 0.6.3 审查记录更新。
+- **备份不切旧源库日志模式**：`connect_db(timeout=None, home=None, migrate_journal=True)` 增加可选参数；`backup_db` 以 `migrate_journal=False` 打开源连接，旧 rollback 模式源库备份后保持 `delete`、不产生 `-wal`/`-shm`、不补建任何表。新增 `test_backup_legacy_source_keeps_journal_mode` 验证。
+- **版本与文档同步**：
+  - `README.md` 标题改为 `0.6.3`、新增 0.6.3 小节与 0.6.3 新增用法说明；CI 触发说明加入 `feat/**` 并链接新文档。
+  - `dsh/package.json` 版本改为 `0.6.3`；`connect.py` 仅把安装标记字符串从 `EverThread 0.6.1` 改为 `EverThread 0.6.3`，安装逻辑与 `connector-0.6` 目录布局不变。
+  - `BENCHMARK.md` 顶部新增 0.6.3 小节（74 项测试、原脚本与独立评测结果）；新增 `CHANGELOG.md`（0.6.3 / 0.6.2 / 0.6.1 摘要）、`CONTRIBUTING.md`（隔离测试、不碰真实库、隐私规则对照句要求）、`SECURITY.md`（本地明文 SQLite、启发式脱敏、报告方式）。
+- **CI**：`.github/workflows/ci.yml` 的 push 分支加入 `feat/**`，步骤不变（`unittest` 自动包含 `test_doctor.py`）；本分支未推送，因此 CI 仍待远程实际触发。
+- **最终实测**（本机 Windows + Python 3.15.2 + Node v22.22.2；沙箱包装仅替换 `tempfile.mkdtemp`，所有测试/CLI 均隔离临时 `EVERTHREAD_HOME`）：
+  - `python -X utf8 -m unittest -q`：**Ran 74 tests in 16.017s，OK**；`test_doctor` 单独 **Ran 14 tests in 5.500s，OK**。
+  - `audit_memory.py` 15/15；`casual_test.py` Codex 19/19、DeepSeek Harness 19/19；`long_test.py` 256/400/800/1200 四档均 `[]`（398/494/494/494 字符）；`compare.py` adaptive=False 1336 字符 6/6、adaptive=True 416 字符 6/6；`independent_eval.py --json` 54/56，误判 0、失败项仅 `route-07`/`route-11`，门禁通过。
+- **本轮仍无法完成、需要用户或真实环境的部分**：真实 DSH/Codex 客户端退出、备份真实 `memory.db*`、断开旧连接器、用本分支连接并重启后跑多步工具调用实聊；合并 `main`、推送 GitHub、让远程 CI 实际运行、打 tag/发 Release；截图/GIF/英文 README、覆盖率/类型/静态检查基础设施。本轮不做这些，也未读取真实库或替换已安装 connector。
