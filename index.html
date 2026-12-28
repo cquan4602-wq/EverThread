@@ -1,0 +1,63 @@
+<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>EverThread · 记忆工作台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f7f2;color:#203b35;font:15px/1.6 system-ui;display:flex}aside{width:256px;background:#143d36;color:#fff;padding:32px 20px;min-height:100vh}strong{font: bold 25px Georgia}strong b{color:#caf599;font-size:32px}main{width:min(870px,100%);padding:44px 5%;margin:0 auto}button,input,textarea,select{font:inherit;color:inherit;border:1px solid #dae1da;border-radius:10px;background:white;padding:9px 14px}button,select{cursor:pointer}button:hover{filter:brightness(.93)}aside button{display:flex;width:100%;justify-content:space-between;background:transparent;border:none;text-align:left;overflow-wrap:anywhere;margin:5px 0}aside button:hover,aside .active{background:#30574d;color:#d6ffa7}aside small{display:block;color:#aac6bb;margin:42px 14px 12px}#add{border:1px dashed #70968b;margin-top:24px}header,footer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}h1{margin:6px 0 20px;overflow-wrap:anywhere}small,time,#status{color:#627a70;font-size:13px}article,section,dialog{background:white;border:1px solid #dfe5dc;padding:20px;border-radius:18px;margin-bottom:14px;box-shadow:0 4px 14px #143d3605}textarea{width:100%;resize:vertical;border:none;padding:4px;min-height:88px}select{max-width:55%}.go{background:#164b40;color:white}#status{min-height:32px}p{white-space:pre-wrap;overflow-wrap:anywhere}article button,article select{padding:5px 9px;font-size:13px}em{background:#e7f3da;color:#355834;border-radius:7px;padding:3px 9px;font-style:normal;font-size:13px;overflow-wrap:anywhere}dialog{margin:auto;width:min(400px,95%)}dialog input{width:100%;margin-bottom:16px}dialog::backdrop{background:#102b2666}#empty{text-align:center;padding:32px;color:#64776f}#search{width:100%;margin:0 0 16px} @media(max-width:700px){body{display:block}aside{width:100%;min-height:0;padding:15px}aside small{margin:10px}main{padding:22px 4%}}
+</style>
+<aside><strong><b>∞</b> EverThread</strong><small>记忆空间</small><nav></nav><button id=add>＋ 新建空间</button></aside>
+<main><header><small>● 本地存储　 /　记忆工作台</small><button id=copy>复制当前筛选</button></header>
+<h1></h1><section><textarea placeholder="记下对话片段、决定或下一步计划…"></textarea><footer><select id=dest></select><button class=go id=save>保存记忆 ↵</button></footer></section>
+<div id=status role=status></div><input id=search placeholder="搜索当前空间的记忆…"><div id=feed></div></main>
+<dialog><h2>新建记忆空间</h2><input id=name placeholder="项目名，如：桌面宠物"><input id=tags placeholder="关键词，如：桌宠、小家伙（逗号分隔）"><p>只命中一个项目时自动归类，否则进入待整理。</p><footer><button id=cancel>取消</button><button class=go id=create>创建空间</button></footer></dialog>
+<script>
+const $=s=>document.querySelector(s), el=(tag,t)=>{let n=document.createElement(tag);n.textContent=t;return n}
+let data,current='',visible=[]
+async function api(op,args={}){
+ const r=await fetch('/',{method:'POST',headers:{'X-Key':'__KEY__'},body:JSON.stringify({op,...args})})
+ const d=await r.json();if(d.error)throw Error(d.error);return d
+}
+window.onunhandledrejection=e=>$('#status').textContent=e.reason.message
+function options(s,v,auto=false){
+ s.replaceChildren();if(auto)s.add(new Option('自动归类',''))
+ for(const k of Object.keys(data.projects))s.add(new Option(k,k))
+ s.value=v
+}
+async function refresh(reset=false){
+ data=await api('list')
+ $('nav').replaceChildren()
+ for(const k of ['',...Object.keys(data.projects)]){
+ const b=el('button',k||'全部记忆');b.append(el('span',data.notes.filter(x=>!k||x.project===k).length))
+ if(current===k)b.className='active'
+ b.onclick=()=>{current=k;$('#search').value='';refresh(true)}
+ $('nav').append(b)
+ }
+ $('h1').textContent=current||'全部记忆'
+ options($('#dest'),reset?current:$('#dest').value,true);render()
+}
+function render(){
+ const f=$('#feed');f.replaceChildren()
+ visible=data.notes.filter(x=>(!current||x.project===current)&&x.body.toLowerCase().includes($('#search').value.toLowerCase()))
+ if(!visible.length){let empty=el('div',$('#search').value?'没有匹配的记忆':'这里还没有记忆。新建空间并设置关键词，或直接保存第一段对话。');empty.id='empty';f.append(empty)}
+ for(const x of visible){
+ const a=el('article',''),h=el('header',''),bar=el('footer',''),s=el('select',''),del=el('button','删除')
+ h.append(el('em',x.project),el('time',x.stamp));options(s,x.project);s.title='移动到其他空间'
+ s.onchange=async()=>{await api('move',{id:x.id,project:s.value});refresh()}
+ del.onclick=async()=>{if(confirm('永久删除这条记忆？')){await api('delete',{id:x.id});refresh()}}
+ bar.append(s,del);a.append(h,el('p',x.body),bar);f.append(a)
+ }
+}
+$('#add').onclick=()=>$('dialog').showModal()
+$('#cancel').onclick=()=>$('dialog').close()
+$('#create').onclick=async()=>{
+ try{let d=await api('create',{project:$('#name').value,tags:$('#tags').value});current=d.project;$('dialog').close();$('#name').value=$('#tags').value=$('#search').value='';refresh(true)}catch(e){alert(e.message)}
+}
+$('#save').onclick=async()=>{
+ const d=await api('save',{project:$('#dest').value,body:$('textarea').value})
+ $('textarea').value='';$('#status').textContent='已保存到 · '+d.project;refresh()
+}
+$('#search').oninput=render
+$('#copy').onclick=async()=>{
+ if(!visible.length)return
+ await navigator.clipboard.writeText(visible.map(x=>'['+x.project+'] '+x.body).join('\n'))
+ $('#status').textContent='已复制 '+visible.length+' 条记忆，可粘贴给 Agent'
+}
+refresh(true)
+</script></html>
