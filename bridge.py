@@ -271,6 +271,7 @@ def bridge(db, client, event):
         reply=(event.get("last_assistant_message") or "").strip()
         if reply and not SECRET.search(reply):
             ledger.save(db,record[0],"回复："+reply[:2000],"agent")
+            memory.index_notes(db)
         return ""
     if record:
         return ""
@@ -319,6 +320,7 @@ def bridge(db, client, event):
     db.execute("INSERT INTO et_turn(client,thread,turn,project,seen) VALUES(?,?,?,?,?)",(*key,p,now))
     if not settings["recall"]:
         ledger.save(db,p,"提问："+text[:1200],"user")
+        memory.index_notes(db)
         return ""
     row=db.execute("SELECT settings FROM profiles WHERE project=?",(p,)).fetchone()
     profile=validate(json.loads(row[0]) if row else {})
@@ -341,6 +343,7 @@ def bridge(db, client, event):
         context=CHECK+" "+context
     if settings["write"]:
         ledger.save(db,p,"提问："+text[:1200],"user")
+        memory.index_notes(db)
     return context
 
 def pick(db,code,number):

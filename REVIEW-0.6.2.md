@@ -1,7 +1,7 @@
 # EverThread 0.6.2 审查修复记录（待交叉审查，未发布）
 
 - 分支：`fix/0.6.2-memory-privacy-stability`（从 `main` 的 `db8cc71` 切出）
-- 提交：见 `git log --oneline main..HEAD`（本分支上的本地提交；第一节至第六节记录第一批改动，**后续补强与最终数字以第七、八节为准**）
+- 提交：见 `git log --oneline main..HEAD`（本分支上的本地提交；第一至六节为第一批，第七、八节为后续补强，**第九节为只读路径 / CI / 切换文档的最终复核**）
 - 状态：仅本地分支提交；**未合并 main、未推送 GitHub、未重装/替换 `~/.everthread/connector-0.6`，未改动真实 `~/.everthread/memory.db`**
 - 目标：不引入依赖、不大规模重构，只处理四件事——多步工具调用记忆丢失、独立评测集、隐私过滤误伤、SQLite 并发稳定性。
 
@@ -79,7 +79,7 @@
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| unittest | `python -X utf8 -m unittest -q` | **59 项全部通过**（原 47 + 插件 1 + 隐私 4 + 存储 5 + ledger 2；第一批时为 57 项） |
+| unittest | `python -X utf8 -m unittest -q` | **60 项全部通过**（原 47 + 插件 1 + 隐私 4 + 存储 6 + ledger 2；第一批 57，第二批 59） |
 | 独立评测 | `python -X utf8 independent_eval.py` | 54/56，通过项如上；退出码 1（有 2 条已知漏判） |
 | 原有审计 | `python -X utf8 audit_memory.py` | 15/15 |
 | 闲聊回放 | `python -X utf8 casual_test.py` | Codex 19/19；DeepSeek Harness 19/19 |
@@ -122,7 +122,7 @@ node test_dsh_plugin.mjs <一个空目录> <python 可执行文件>
 
 ## 七、后续补强（针对完整测试失败与交叉复核，未提交前的工作区改动）
 
-第一批提交（`51e9263`）之后，对插件并发、历史污染、超时、WAL 回退、助手改口判定和隐私边界继续收紧；改动仍在同一工作区/同一分支，最终测试数为 59。
+第一批提交（`51e9263`）之后，对插件并发、历史污染、超时、WAL 回退、助手改口判定和隐私边界继续收紧；该批最终测试数为 59（加入只读路径测试后为 60，见第九节）。
 
 ### 1. `dsh/index.js`：并发重入、历史污染、失败锁死、超时
 
@@ -170,7 +170,7 @@ node test_dsh_plugin.mjs <一个空目录> <python 可执行文件>
 
 - **OPTOUT 跨分句吞掉明确“别记”**：`(?!.{0,8}(?:日志|…))` 会跨过逗号/句号，导致“这次别记，顺便把日志关掉”“不要记录这轮对话，日志保留”等明确指令失效。改为 `_NOT_CLAUSE = [^，,。；;！？!?\n]{0,8}`，只在同一分句内排除日志/审计类设计语境；“别记日志 / 不要记录接口耗时日志 / 不要记录用户的密码明文”仍照常放行，`别记录` 的 `(?!录)` 逻辑和“特别/分别记录”左边界保留。
 - **普通词终止符放过带 `./ / / +` 的凭据**：`_NOT_PLAIN_WORD` 的边界字符类去掉 `.`、`/`、`+`；句末英文句号改成单独的 `\.(?=$|[\s,，。;；!?！？])`，所以 `token is expired.`、`password: required.` 仍放行，而 `password = my/secret123`、`password = old.pass123`、`token = new+xyz987`、`token = auto.123456`、`Authorization: Bearer my.secret.token`、`Bearer local/abcdefgh`、`password = set.12345`、`密码是 my.secret123` 全部重新拦截。`_CRED_SEG` 同时补入 `/`，否则 `my/secret123` 在值匹配阶段仍会漏掉。
-- 在 `test_privacy.py` 的应拦截列表补入以上 6 条 opt-out 绕过 + 8 条凭据绕过；`unittest` 仍为 59 项（新增的是已有测试方法里的 subTest），全部通过；`independent_eval.py` 保持 54/56（隐私 22/22）。
+- 在 `test_privacy.py` 的应拦截列表补入以上 6 条 opt-out 绕过 + 8 条凭据绕过；当时 `unittest` 仍为 59 项（新增的是已有测试方法里的 subTest），全部通过；`independent_eval.py` 保持 54/56（隐私 22/22）。
 
 ### 5. 后续补强的最终实测（本次由主审查重新执行）
 
@@ -190,3 +190,42 @@ node test_dsh_plugin.mjs <一个空目录> <python 可执行文件>
 5. **数据库**：`connect_db` 的超时 10s / 钩子 3s 是经验值；`run()` 的 list/context/recall 仍用 `BEGIN IMMEDIATE`，面板刷新和钩子仍会串行等待（钩子最多等 3s）；WAL 在非本地文件系统/只读库/首次切换被锁时会回退旧模式并保持 `synchronous=FULL`（这是有意的保守行为），但回退模式下仍可能被读事务阻塞；`synchronous=NORMAL` 在 WAL 下的掉电丢最后事务风险仍在；备份需携带 `-wal`/`-shm`。
 6. **只在 Windows + Python 3.15.2 + Node v22.22.2 实测**，未跑其它 Python 版本、macOS/Linux 或真实客户端；测试包装 `tempfile.mkdtemp` 仅是本机沙箱权宜。
 7. **未生效于已安装环境**：本分支没有替换 `~/.everthread/connector-0.6`（`dsh/index.js` 哈希仍是旧版），真实 `~/.everthread/memory.db` 未被本次测试触碰；需要用户确认后再断开旧连接器、用本分支重装并重启客户端。尚未合并 main、未推送。
+
+## 九、只读路径、CI 与安装/回滚文档（最后一批工作区改动，已复核）
+
+### 1. 读路径不再争写锁
+
+- `everthread.py`：
+  - 抽出 `SCHEMA`、`REQUIRED_TABLES`、`_schema_ready(db)`、`_labels_ready(db)`、`_run_read(db, op, d)`。
+  - `list`、`context`、`recall` 和不带 `settings` 的 `profile`：先用 `BEGIN` 开普通只读事务；表结构完整、系统项目存在、标签已就绪（`et_options.labels_06` 存在且没有未打标签的 note）时直接读快照返回，不再 `executescript(SCHEMA)`、不碰 `BEGIN IMMEDIATE`。
+  - 缺表、缺标签/旧库/外部直接插 SQL 时正常退出读事务，回落到原来的 `executescript` + `BEGIN IMMEDIATE` 写路径补齐；写入后立刻 `memory.index_notes(db)`。
+  - `_run_read` 里 `context` 仍调用 `memory.recall`（其中 `index_notes` 在标签已就绪时只做 SELECT，不再执行 `executemany`）。
+- `bridge.py`：3 处 `ledger.save(...)`（Stop 回复、未开启 recall 的问题保存、正常问题保存）后同步 `memory.index_notes(db)`，让对话在提交时就有标签，面板刷新保持纯读。
+- `memory.py`：`index_notes()` 只在 `rows` 非空时 `executemany`，避免空写。
+- `test_storage.py` 新增 `test_read_ops_do_not_wait_for_writer`：另一个线程持有 `BEGIN IMMEDIATE` 写锁时，`list / context / recall / profile` 四项全部立即完成并返回正确内容。
+
+### 2. CI 与文档
+
+- 新增 `.github/workflows/ci.yml`：`main`、`fix/**` 推送与 PR 触发；在 Ubuntu / Windows / macOS × Python 3.10 / 3.12 / 3.13 + Node 22 上跑 unittest、audit_memory、casual_test、long_test、compare，以及 `independent_eval.py --json` 门禁（断言 `false_positive == 0` 且失败项集合包含于 `route-07`、`route-11`，允许已知漏判但阻止新回归）。
+- 本审查对 `ci.yml` 做了一处稳健性调整：Ubuntu 行由 `ubuntu-latest` 固定为 **`ubuntu-22.04`**。原因：此前另一仓库实测 `ubuntu-latest` 已是 Ubuntu 26.04，`actions/setup-python@v5` 在该镜像上找不到 Python 3.9；3.10 在 26.04 上同样可能不可用，而 22.04 在早先实测中能提供 3.9/3.12/3.13。Windows / macOS 仍用 `*-latest`，**尚未在 GitHub 实际触发验证**（本分支不推送）。
+- `README.md` 的“升级与开发”改为分步的“升级与切换连接器（含备份和回滚）”和“测试与 CI”：备份 `memory.db*`、关闭客户端、旧版断开、新版连接、重启、真机多步验证、异常回滚；并说明只读快照与 CI 矩阵。
+- 没有在本地执行真实的 `connect.py off/on` 或备份切换真实库；该步骤需要用户关闭客户端后自行按 README 操作。
+
+### 3. 本批复核实测（隔离临时库；沙箱包装仅替换 tempfile.mkdtemp）
+
+| 检查 | 结果 |
+|---|---|
+| `python -X utf8 -m unittest -q` | **Ran 60 tests in 12.430s，OK**（退出码 0；含新只读路径测试与 Node 插件测试） |
+| `audit_memory.py` | 15/15 |
+| `casual_test.py` | Codex 19/19；DeepSeek Harness 19/19 |
+| `long_test.py` | 256/400/800/1200 四档 `[]`（398/494/494/494 字符） |
+| `compare.py` | adaptive=False 1336 字符、6/6；adaptive=True 416 字符、6/6 |
+| `independent_eval.py --json`（门禁断言本地复核） | `{"cases":56,"passed":54,"false_positive":0,"false_negative":2}`，failed `['route-07','route-11']`，`gate_ok=True` |
+| `node test_dsh_plugin.mjs` | 包含在 unittest（test_plugin）中通过；直接运行结果与本文件第七节一致 |
+
+### 4. 本批新增/剩余风险
+
+- **CI 未实际跑过**：本机没有 PyYAML，只按文本检查了 YAML；ubuntu-22.04 组合来自此前另一仓库的实测经验，Windows / macOS 的 `*-latest` 上 Python 3.10/3.12/3.13 是否都能被 setup-python 找到仍需推送后确认（macOS 的 Python 3.10 尤其存疑）。工作流里含时序测试（读锁/写锁等待上限 2 秒等），慢速 CI 机器上可能偶发抖动。
+- **只读快照的边界**：读路径依赖“写入方都同步打标签”这一前提；若第三方工具直接往 `notes` 插数据，下一次 `list/context` 会检测到未打标签并回落到写事务补标签（正确但会短暂抢锁），`recall` 不需要标签仍走纯读。
+- 真机切换测试（备份 → 断开旧版 → 用本分支连接 → 重启 → 工具调用多步实聊 → 异常回滚）仍未执行；执行会改动用户真实库和已安装 connector，留待用户确认后按 README 步骤操作。
+- 其余风险见第八节：两条已知路由漏判、隐私/改口启发式边界、DSH 真机多步未验证、仅 Windows + Python 3.15 实测等。

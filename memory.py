@@ -41,7 +41,8 @@ def index_notes(db):
     for row in missing:
         codes={m.upper() for m in ISSUE.findall(row["body"])}
         rows.append((row["id"],classify(row["body"]),next(iter(codes)) if len(codes)==1 else ""))
-    db.executemany("INSERT INTO et_labels VALUES(?,?,?)",rows)
+    if rows:
+        db.executemany("INSERT INTO et_labels VALUES(?,?,?)",rows)
 
 
 def recall(db,project,focus="",reuse=True,current=""):

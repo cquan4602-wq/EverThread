@@ -37,18 +37,88 @@ def connect_db(timeout=None):
         raise
 
 
+SCHEMA = bridge.SCHEMA + """
+CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, tags TEXT);
+CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT,
+project TEXT, body TEXT, stamp TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS profiles(project TEXT PRIMARY KEY, settings TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pins(note INTEGER PRIMARY KEY);
+INSERT OR IGNORE INTO projects VALUES('待整理',''),('全局偏好','');
+""" + memory.SCHEMA
+
+REQUIRED_TABLES = frozenset({
+    "projects", "notes", "profiles", "pins",
+    "et_sent", "et_active", "et_turn", "et_status", "et_choice", "et_options",
+    "et_source", "et_review", "et_labels",
+})
+
+
+def _schema_ready(db):
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not REQUIRED_TABLES <= tables:
+        return False
+    present = {r[0] for r in db.execute("SELECT name FROM projects WHERE name IN ('待整理','全局偏好')")}
+    return len(present) == 2
+
+
+def _labels_ready(db):
+    if not db.execute("SELECT 1 FROM et_options WHERE key='labels_06'").fetchone():
+        return False
+    return db.execute(
+        "SELECT 1 FROM notes n LEFT JOIN et_labels l ON n.id=l.note WHERE l.note IS NULL LIMIT 1"
+    ).fetchone() is None
+
+
+def _run_read(db, op, d):
+    projects = dict(db.execute("SELECT * FROM projects"))
+    p = d.get("project", "").strip()
+    body = d.get("body", "").strip()
+    if op == "recall":
+        if p not in projects:
+            raise ValueError("请选择已有空间")
+        return [dict(x) for x in db.execute(
+            "SELECT * FROM notes WHERE project=? AND instr(lower(body),lower(?)) ORDER BY id DESC LIMIT 8",
+            (p, body),
+        )]
+    if op == "profile":
+        if p not in projects or p in SYSTEM_SPACES:
+            raise ValueError("请选择独立会话")
+        row = db.execute("SELECT settings FROM profiles WHERE project=?", (p,)).fetchone()
+        return validate(json.loads(row[0]) if row else {})
+    if op == "context":
+        if p not in projects or p in SYSTEM_SPACES:
+            raise ValueError("请选择独立会话")
+        row = db.execute("SELECT settings FROM profiles WHERE project=?", (p,)).fetchone()
+        profile = validate(json.loads(row[0]) if row else {})
+        if d.get("budget") is not None:
+            profile = validate({**profile, "budget": d["budget"]})
+        notes = memory.recall(db, p, d.get("focus", ""), bridge.read_options(db)["lessons"])
+        return compact(p, profile, notes, d.get("focus", ""))
+    rows = []
+    sleep = bridge.read_options(db)["sleep"]
+    for name in projects:
+        batch = ledger.records(db, name)
+        receipt = ledger.decide([r.copy() for r in batch], sleep=sleep).receipt
+        for record, decision in zip(batch, receipt):
+            record.update(decision)
+            rows.append(record)
+    return dict(groups=memory.GROUPS, auto=bridge.status(db), projects=projects, styles=STYLES,
+                defaults=DEFAULT, system=SYSTEM_SPACES, notes=sorted(rows, key=lambda r: -r["id"]))
+
+
 def run(op="list", **d):
     db = connect_db()
     try:
+        read_only = op in ("list", "context", "recall") or (op == "profile" and "settings" not in d)
+        needs_labels = op in ("list", "context")
+        if read_only:
+            with db:
+                db.execute("BEGIN")
+                if _schema_ready(db) and (not needs_labels or _labels_ready(db)):
+                    return _run_read(db, op, d)
         with db:
-            db.executescript(bridge.SCHEMA + """
-            CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, tags TEXT);
-            CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project TEXT, body TEXT, stamp TEXT DEFAULT (datetime('now','localtime')));
-            CREATE TABLE IF NOT EXISTS profiles(project TEXT PRIMARY KEY, settings TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS pins(note INTEGER PRIMARY KEY);
-            INSERT OR IGNORE INTO projects VALUES('待整理',''),('全局偏好','');
-            """ + memory.SCHEMA)
+            if not _schema_ready(db):
+                db.executescript(SCHEMA)
             db.execute("BEGIN IMMEDIATE")
             if op=="pick":
                 selected=bridge.pick(db,d["code"],d["number"])
@@ -122,6 +192,7 @@ def run(op="list", **d):
                     if not body:
                         raise ValueError("请填写记忆")
                     ledger.save(db,p,body,"manual")
+                    memory.index_notes(db)
                 elif op=="move":
                     db.execute("DELETE FROM pins WHERE note=?", (d["id"],))
                     db.execute("UPDATE notes SET project=? WHERE id=?",(p,d["id"]))

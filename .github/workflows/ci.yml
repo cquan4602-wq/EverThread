@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "fix/**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ubuntu-latest is Ubuntu 26.04, which no longer provides the older
+          # Python builds (3.9 was already missing there). Pin 22.04 for the
+          # full 3.10-3.13 range; it is known to provide all three.
+          - os: ubuntu-22.04
+            python-version: "3.10"
+          - os: ubuntu-22.04
+            python-version: "3.12"
+          - os: ubuntu-22.04
+            python-version: "3.13"
+          - os: windows-latest
+            python-version: "3.10"
+          - os: windows-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.10"
+          - os: macos-latest
+            python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.13"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Unit tests (includes DSH plugin integration test)
+        run: python -X utf8 -m unittest -v
+
+      - name: Audit memory
+        run: python -X utf8 audit_memory.py
+
+      - name: Casual chat replay
+        run: python -X utf8 casual_test.py
+
+      - name: Long conversation test
+        run: python -X utf8 long_test.py
+
+      - name: Adaptive context comparison
+        run: python -X utf8 compare.py
+
+      - name: Independent eval (no false positives, no new misses)
+        run: |
+          python -X utf8 -c "import json, subprocess, sys; p = subprocess.run([sys.executable, '-X', 'utf8', 'independent_eval.py', '--json'], capture_output=True, text=True, encoding='utf-8'); data = json.loads(p.stdout); s = data['summary']['total']; failed = sorted(r['id'] for r in data['results'] if not r['passed']); allowed = ['route-07', 'route-11']; print(json.dumps(s, ensure_ascii=False), 'failed=', failed); assert s['false_positive'] == 0 and set(failed) <= set(allowed), (s, failed)"

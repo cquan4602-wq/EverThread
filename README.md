@@ -91,6 +91,25 @@ context 省略 --plain 返回 JSON 统计；--budget 仅临时覆盖预算。pro
 
 ## 升级与开发
 
-关闭旧版，备份用户目录中的 .everthread/memory.db（若同目录还有 memory.db-wal / memory.db-shm 请一并保留；正常关闭后会合并回 memory.db），解压新版到单独目录启动即可。启动时增建设置和自动记忆所需的表，不重写旧记录；数据库会原地切换到 WAL 日志模式，让面板和钩子的并发读写不互相卡住。更新已安装的接入程序前先用旧版 Disconnect.cmd 断开，再用新版 Connect.cmd 连接。数据未加密；可用 EVERTHREAD_HOME 指定目录，勿把数据库提交到 GitHub。
+### 升级与切换连接器（含备份和回滚）
 
-运行 `python -m unittest -v` 测试。测试使用临时目录。欢迎用虚构对话提交可复现的 issue。
+1. 关闭工作台和正在运行的目标客户端（Codex / DeepSeek Harness）。
+2. 备份用户目录中的 `~/.everthread/memory.db`；若同目录还有 `memory.db-wal` / `memory.db-shm`，请一并复制保留（所有连接正常关闭后会合并回 `memory.db`）。
+3. 解压新版或切换到目标分支目录，先用旧版运行 `Disconnect.cmd` 断开，再用新版运行 `Connect.cmd` 连接。
+4. 重启客户端：Codex 运行 `Review-Codex.cmd` 并在 `/hooks` 中重新查看、信任 `UserPromptSubmit` 和 `Stop`；DeepSeek Harness 完全退出后重开桌面端，发一轮带工具调用的测试对话，确认工具调用后的步骤仍带记忆且回复入库。
+5. **回滚**：运行当前版本的 `Disconnect.cmd` 断开，切回旧版本运行 `Connect.cmd`（或从 `~/.everthread/backups/` 恢复对应备份文件），再重启客户端。旧记录不会被重写；数据库原地切换到 WAL 模式，表结构兼容旧版。
+
+说明：常规读取（`list`、`context`、`recall` 及只读 `profile`）在表结构与标签就绪后走普通延迟只读事务，WAL 模式下不与钩子写入互卡；仅建表、补充缺失标签或写入操作才获取写锁（`BEGIN IMMEDIATE`）。数据未加密；可用 `EVERTHREAD_HOME` 指定独立目录，勿把数据库提交到 GitHub。
+
+### 测试与 CI
+
+```sh
+python -X utf8 -m unittest -v          # 回归测试（装有 Node.js 时会同时运行 DSH 插件集成测试）
+python -X utf8 audit_memory.py         # 15 项记忆审计
+python -X utf8 casual_test.py          # 双端随口聊回放
+python -X utf8 long_test.py            # 长对话多档预算测试
+python -X utf8 compare.py              # adaptive 上下文对比
+python -X utf8 independent_eval.py     # 56 例固定样本（当前 2 条已知路由漏判，退出码 1）
+```
+
+GitHub Actions 工作流位于 `.github/workflows/ci.yml`，在 `main` 与 `fix/**` 推送及 PR 时于 Ubuntu 22.04 / Windows / macOS（Python 3.10 / 3.12 / 3.13 + Node 22）运行上述全部检查。欢迎用虚构对话提交可复现的 issue。

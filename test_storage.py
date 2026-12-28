@@ -102,6 +102,51 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(et.run("recall", project="并发测试")), 2)
 
+    def test_read_ops_do_not_wait_for_writer(self):
+        dbfile = et.HOME / "memory.db"
+        locked = threading.Event()
+        release = threading.Event()
+        writer_still_open = []
+        errors = []
+
+        def hold_writer():
+            try:
+                other = sqlite3.connect(dbfile, timeout=10)
+                try:
+                    other.execute("BEGIN IMMEDIATE")
+                    other.execute("UPDATE notes SET body=body WHERE id=1")
+                    locked.set()
+                    if not release.wait(5):
+                        errors.append(TimeoutError("writer release timed out"))
+                    writer_still_open.append(not errors)
+                    other.rollback()
+                finally:
+                    other.close()
+            except Exception as exc:  # pragma: no cover - reported below
+                errors.append(exc)
+                locked.set()
+
+        thread = threading.Thread(target=hold_writer)
+        thread.start()
+        try:
+            self.assertTrue(locked.wait(5))
+            start = time.perf_counter()
+            listed = et.run("list")
+            ctx = et.run("context", project="并发测试")
+            recalled = et.run("recall", project="并发测试")
+            profile = et.run("profile", project="并发测试")
+            elapsed = time.perf_counter() - start
+        finally:
+            release.set()
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(writer_still_open, [True])
+        self.assertLess(elapsed, 2.0, f"read ops waited {elapsed:.3f}s behind a writer")
+        self.assertEqual(len(listed["notes"]), 1)
+        self.assertIn("保留旧记录", ctx["text"])
+        self.assertEqual(len(recalled), 1)
+        self.assertIn("style", profile)
+
     def test_locked_legacy_db_keeps_safe_synchronous_mode(self):
         with tempfile.TemporaryDirectory(prefix="everthread-locked-legacy-") as folder:
             previous = et.HOME
