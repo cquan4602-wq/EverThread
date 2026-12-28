@@ -26,6 +26,13 @@ class CasualChat(unittest.TestCase):
     def packet(self,p="山谷相机"):
         return et.run("context",project=p)["text"]
 
+    def test_keep_first_character(self):
+        self.ask("开发一个个人网站")
+        self.assertIn("个人网站",et.run()["projects"])
+        self.assertNotIn("人网站",et.run()["projects"])
+        self.ask("做个人博客")
+        self.assertIn("个人博客",et.run()["projects"])
+
     def test_casual_both(self):
         for host in ("Codex","DeepSeek Harness"):
             with self.subTest(host=host):

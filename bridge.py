@@ -29,7 +29,7 @@ PRIVATE = re.compile(r"别记|不要记|不记录|不保存|隐私模式|off the
                      r"bearer\s+|token\s*[:=]|sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{10,}|-----BEGIN", re.I)
 NAMED = re.compile(r"(?:新建|创建|新开|做|开发|写|搭建)(?:一个|一款|个)?(?:叫做?|名为|项目[：:]|会话[：:])\s*[「“《\"]?([\w·-]{2,32}?)(?:的项目|的软件|的应用|的会话)?(?=[」”》\"，。！、,：:\s!?？]|$)")
 REFERENCE = re.compile(r"上次那个|之前那个|先前那个|前一个项目|之前的项目|之前做的|上回那个|另一个项目|以前那个|还记得")
-NEW = re.compile(r"(?:新建|创建|新开|做|开发|写|搭建)(?:个|一个|一款|一个新的|新的)?"
+NEW = re.compile(r"(?:新建|创建|新开|做|开发|写|搭建)(?:一个新的|一个|一款|新的|个(?!人))?"
                  r"(?:叫做?|名为)?[「“《\"]?([\w·-]{2,32})[」”》\"]?(?=[，。！、,：:\s!?？]|$)")
 FOLLOW = re.compile(r"^(?:嗯|对|是的|就这样|好|可以|再|那|继续|接着|改|把|用|让|给它|它|这个|上次|刚才|下一步|试试|"
                     r"还是|帮我改|能不能|怎么|为什么|go on\b|continue\b|yes\b|also\b|make it\b)", re.I)
@@ -107,7 +107,8 @@ def choose(db, text, previous, settings):
         return "", "none"
     m=NEW.search(text[:100])
     if settings["write"] and settings["create"] and m:
-        title=re.sub(r"^(?:一个新的|新的|一个|一款|个|叫做?|名为)","",m[1])
+        # NEW already consumed the quantifier; 个人网站 starts with a real 个.
+        title=m[1]
         if (2<=len(title)<=30 and title not in NOISE|set(SYSTEM_SPACES)
                 and not re.search("一下|功能|模块|代码|测试|的|这个|那个|完成|出来|方案|好了|起来|支持|什么|修改|按钮",title)
                 and (re.search(r"新建|创建|新开|叫|名为",m[0]) or
