@@ -161,8 +161,16 @@ node test_dsh_plugin.mjs <一个空目录> <python 可执行文件>
   - 英文关键词加左边界，补 `npm_token`；凭据前缀补 `glpat-`、`hf_`、`AIza…`；
   - 支持 `Bearer: <值>` 与 `Authorization: Bearer/Basic …`，并排除 `Bearer authentication` 等正常英文搭配；
   - 新增数据库 URI 口令识别（postgres/mysql/mariadb/mongodb/redis/rediss/amqp/amqps/mssql/oracle），显式放行 `password`、`pass`、`pwd`、`secret`、`<...>`、`${...}`、`...`、`xxx+`、`***` 等占位符写法（`postgres://user:password@localhost/db 示例文档` 不拦，`postgres://admin:S3cr3tPass@localhost:5432/app` 拦截）。
-- 回归：`test_privacy.py` 扩展到允许 42 条、应拦截 31 条正常/异常句式（含 `password: My(Pass)1`、弯引号、反引号、`Bearer:`、数据库 URI、`AIza/glpat-/hf_/npm_token`、`秘钥/令牌`、`别记日志`、`特别记录`、`分别记录`、`Bearer authentication`、`token is expired.`、`不要记我的密码` 等），全部通过。
+- 回归：`test_privacy.py` 扩展到允许 42 条、应拦截 45 条正常/异常句式（含 `password: My(Pass)1`、弯引号、反引号、`Bearer:`、数据库 URI、`AIza/glpat-/hf_/npm_token`、`秘钥/令牌`、`别记日志`、`特别记录`、`分别记录`、`Bearer authentication`、`token is expired.`、`不要记我的密码` 等），全部通过。
 - 额外探针（`.tmp-review/privacy_probe2.py`，不随仓库提交）：20 条正常句式全部放行；11 条凭据样例全部拦截（数据库占位 URI 按设计放行，在正常句式一侧验证）。
+
+#### 6. 7256ec7 之后的第三次修正（交叉复核发现的新绕过）
+
+复核 `7256ec7` 时发现两处由上一批收紧动作引入的新绕过，实测 14 条全部漏判（`OPTOUT` 6 条、`SECRET` 8 条），本轮已修复：
+
+- **OPTOUT 跨分句吞掉明确“别记”**：`(?!.{0,8}(?:日志|…))` 会跨过逗号/句号，导致“这次别记，顺便把日志关掉”“不要记录这轮对话，日志保留”等明确指令失效。改为 `_NOT_CLAUSE = [^，,。；;！？!?\n]{0,8}`，只在同一分句内排除日志/审计类设计语境；“别记日志 / 不要记录接口耗时日志 / 不要记录用户的密码明文”仍照常放行，`别记录` 的 `(?!录)` 逻辑和“特别/分别记录”左边界保留。
+- **普通词终止符放过带 `./ / / +` 的凭据**：`_NOT_PLAIN_WORD` 的边界字符类去掉 `.`、`/`、`+`；句末英文句号改成单独的 `\.(?=$|[\s,，。;；!?！？])`，所以 `token is expired.`、`password: required.` 仍放行，而 `password = my/secret123`、`password = old.pass123`、`token = new+xyz987`、`token = auto.123456`、`Authorization: Bearer my.secret.token`、`Bearer local/abcdefgh`、`password = set.12345`、`密码是 my.secret123` 全部重新拦截。`_CRED_SEG` 同时补入 `/`，否则 `my/secret123` 在值匹配阶段仍会漏掉。
+- 在 `test_privacy.py` 的应拦截列表补入以上 6 条 opt-out 绕过 + 8 条凭据绕过；`unittest` 仍为 59 项（新增的是已有测试方法里的 subTest），全部通过；`independent_eval.py` 保持 54/56（隐私 22/22）。
 
 ### 5. 后续补强的最终实测（本次由主审查重新执行）
 

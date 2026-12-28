@@ -4,7 +4,7 @@
 
 - **多步工具调用**：修复前，DSH 插件在同一轮第 1 个模型步骤拿到 242 字记忆包；模型调用工具后的第 2 个步骤，上下文被去重返回的空串覆盖成 0 字。修复后两步都是 242 字，新的一轮仍能取到新决定。复现：`node test_dsh_plugin.mjs <空目录> <python>`，或 `python -X utf8 -m unittest test_plugin -v`（需要 Node.js）。
 - **独立评测**：`python -X utf8 independent_eval.py`，用例在 `independent_cases.json`（56 个，本次审查新写、非盲测）。修改前 47/56 通过、误判 7、漏判 2；修改后 54/56 通过、误判 0、漏判 2。剩下两条都是路由口语未识别：`网站首页…` 的简称、`吃完饭了，咱们接着做吧` 的回来说法；没有为这两条样本加规则。隐私 22 例全部符合预期，记忆投影 14 例全部符合预期。
-- **隐私过滤**：修改前 10 条正常开发讨论里有 6 条被整轮拦截；修改后 10 条都能保存并召回，12 条疑似凭据或明确别记的仍全部拦截。助手回复只讨论密码/token 的会正常保存，含疑似凭据值的仍不保存。后续又补了括号密码（`My(Pass)1`）、弯引号/反引号、`Bearer:`、数据库 URI、`AIza/glpat-/hf_/npm_token` 等边界，并放行“不要记日志 / 别记日志 / 特别记录 / 分别记录 / Bearer authentication / token is expired.”等正常开发说法。
+- **隐私过滤**：修改前 10 条正常开发讨论里有 6 条被整轮拦截；修改后 10 条都能保存并召回，12 条疑似凭据或明确别记的仍全部拦截。助手回复只讨论密码/token 的会正常保存，含疑似凭据值的仍不保存。后续又补了括号密码（`My(Pass)1`）、弯引号/反引号、`Bearer:`、数据库 URI、`AIza/glpat-/hf_/npm_token` 等边界，并放行“不要记日志 / 别记日志 / 特别记录 / 分别记录 / Bearer authentication / token is expired.”等正常开发说法。再复核又修正两处新绕过：“别记”判断只在同一分句内排除日志/审计词，不再被后一句影响；“普通词”终止符不再放过 `my/secret123`、`old.pass123`、`new+xyz987` 这类带 `./ / / +` 的凭据值（`test_privacy.py` 现含 42 条放行、45 条应拦截句式）。
 - **数据库**：读事务持有 1.2 秒时，修改前 `et.run("save")` 被阻塞 1.312 秒（`journal_mode=delete`）；改为 WAL + `busy_timeout=10000` 后同一写入 0.010 秒完成，旧库旧记录保留（隔离临时库实测）。
 - **并发与超时**：DSH 插件对同一 key 的并发 pre-step 共用一次 in-flight 请求，只把最新一条用户消息交给 bridge（旧的“这次别记”或超长历史不再污染后续），`ask` 明确返回 ok/失败，失败不锁死整轮；超时 4500ms。钩子把数据库等待上限设为 3 秒，低于 Codex 4 秒 / DSH 4.5 秒超时；只有确认进入 WAL 才设 `synchronous=NORMAL`，旧库被锁时保持 `synchronous=FULL`。
 - **回归**：59 项 unittest 通过（原 47 项 + 12 项新增）；`audit_memory.py` 15/15；`casual_test.py` Codex 19/19、DeepSeek Harness 19/19；`long_test.py` 四档预算仍命中（398/494/494/494 字符）；`compare.py` adaptive 416 字符、检查 6/6。详细记录见 [REVIEW-0.6.2.md](REVIEW-0.6.2.md)。

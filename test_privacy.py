@@ -126,6 +126,22 @@ class PrivacyFilterTests(unittest.TestCase):
             "个人网站：别记录这段对话。",
             "个人网站：不要记我的密码。",
             "个人网站：不记录这次对话。",
+            # 后面的分句提到日志/耗时/审计，也不能让明确的“别记”失效
+            "个人网站：这次别记，顺便把日志关掉",
+            "个人网站：不要记录这轮对话，日志保留",
+            "个人网站：这次别记，明天看审计结果",
+            "个人网站：不记录本轮，耗时太长",
+            "个人网站：别记这段，免得混进日志",
+            "个人网站：不要记我的密码，打日志也要脱敏",
+            # “普通词 + ./ / / +”不是普通词边界，而是凭据值的一部分
+            "个人网站：password = my/secret123",
+            "个人网站：password = old.pass123",
+            "个人网站：token = new+xyz987",
+            "个人网站：token = auto.123456",
+            "个人网站：Authorization: Bearer my.secret.token",
+            "个人网站：Bearer local/abcdefgh",
+            "个人网站：password = set.12345",
+            "个人网站：密码是 my.secret123",
         ]
         for i, text in enumerate(samples, 1):
             with self.subTest(text=text):

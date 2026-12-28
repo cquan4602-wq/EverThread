@@ -26,19 +26,24 @@ PLAIN = ("用简单的日常说法，直接说要做什么、为什么。没必�
          "不要播报分类、切换、压缩等后台动作。")
 # 明确说“这一轮别记/不保存”：整轮跳过，既不召回也不写入（和以前一样）；
 # 排除“不要记录日志”“不保存明文/密码”等描述系统设计的正常开发句式。
-OPTOUT = re.compile(
-    r"(?<![特分识类级区性差个告])别记(?!.{0,8}(?:日志|耗时|指标|流水|审计))"
-    r"|不要记录(?!.{0,8}(?:日志|耗时|指标|流水|审计|明文))|不要记(?!录)(?!.{0,8}(?:日志|耗时|指标|流水|审计))"
-    r"|不记录(?!.{0,8}(?:日志|耗时|指标|流水|审计|明文))"
+_NOT_CLAUSE = r"[^，,。；;！？!?\n]{0,8}"
+_OPTOUT_PATTERN = (
+    r"(?<![特分识类级区性差个告])别记(?!{gap}(?:日志|耗时|指标|流水|审计))"
+    r"|不要记录(?!{gap}(?:日志|耗时|指标|流水|审计|明文))"
+    r"|不要记(?!录)(?!{gap}(?:日志|耗时|指标|流水|审计))"
+    r"|不记录(?!{gap}(?:日志|耗时|指标|流水|审计|明文))"
     r"|不保存(?!明文|密码|私钥|密钥|口令|令牌|凭据|敏感|日志|副本|原图|原文件|用户|数据|到库|到数据库|进数据库|在前端|在本地|在客户端)"
-    r"|隐私模式|off the record|do not (?:remember|save)",
+    r"|隐私模式|off the record|do not (?:remember|save)"
+).replace("{gap}", _NOT_CLAUSE)
+OPTOUT = re.compile(
+    _OPTOUT_PATTERN,
     re.I,
 )
 
 # 只是提到“密码、token、API key、验证码”是在正常聊开发；只有出现真实凭据样子的值
 # 才当作敏感内容：常见 token 前缀 / PEM 头、数据库连接串口令、Authorization/Bearer 后的凭据值、
 # 或“关键词 + 是/为/:/=/改成/设为/换成…”后紧跟的凭据样字符串。
-_CRED_SEG = r"[A-Za-z0-9!@#$%^&*_.+\-]"
+_CRED_SEG = r"[A-Za-z0-9!@#$%^&*_.+\-/]"
 _CRED_VALUE = (
     r"[A-Za-z0-9](?:" + _CRED_SEG + r"{2,}|"
     + _CRED_SEG + r"*\(" + _CRED_SEG + r"+\)" + _CRED_SEG + r"+)"
@@ -59,7 +64,7 @@ _NOT_PLAIN_WORD = (
     r"png|jpg|gif|regex|refresh|rotate|env|config|cfg|auto|manual|local|remote|authentication|"
     r"authorization|scheme|flow|mechanism|credential|credentials|standard|approach|pattern|support|"
     r"supported|documentation|docs|spec|specification|rfc|mode)"
-    r"(?=$|[\s,，。.;；!?！？|:\"'”’\)\]\}）】》>/+]))"
+    r"(?=$|[\s,，。;；!?！？|:\"'”’\)\]\}）】》>]|\.(?=$|[\s,，。;；!?！？])))"
 )
 _ASSIGN = r"(?:[:=：]|is\b|改成了|改成|改为|设成|设为|设置为|换成|换为|重置为|是|为)"
 _CRED_KEYWORD = (
