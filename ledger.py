@@ -134,6 +134,77 @@ def sentences(body):
             yield from CLAUSE.split(sentence)
 
 
+def setting_text(sentence, project):
+    text = sentence.strip().removeprefix("提问：").removeprefix("回复：").strip()
+    if project and text.startswith(project):
+        text = text[len(project):].lstrip("，,:： ")
+    return text
+
+
+def declared_key(text):
+    # Only an explicit, short "约定：字段=值" or "决定：字段=值" defines a
+    # new project-local field. No guessing from arbitrary code assignments.
+    marker, sep, rest = text.replace("：",":",1).partition(":")
+    if not sep or marker not in ("约定","决定"):
+        return ""
+    key, eq, value = rest.replace("＝","=",1).partition("=")
+    key = key.strip()
+    if (eq and value.strip() and 2<=len(key)<=24 and key.isidentifier()
+            and not NEGATIVE.search(key) and not TENTATIVE.search(text)):
+        return key
+    return ""
+
+
+_CHANGES = ("改为","改成","换为","换成","调整为","设为","改用")
+
+
+def custom_field(text, keys):
+    if not keys:
+        return None
+    declared = declared_key(text)
+    if declared:
+        text = text.replace("：",":",1).partition(":")[2].strip()
+    # Look up bounded prefixes, not every historical field for every sentence.
+    for length in range(min(24,len(text)),1,-1):
+        key = text[:length]
+        if key not in keys:
+            continue
+        tail = text[length:].lstrip().replace("＝","=",1)
+        if not declared and not tail.startswith(_CHANGES):
+            continue
+        match = VALUE.fullmatch(tail)
+        if match:
+            value = match[1].strip().rstrip("。！；").strip()
+            if value and not value.startswith("=") and not NEGATIVE.search(value):
+                return key,value.casefold()
+    return None
+
+
+def hidden_note(body):
+    return privacy.sensitive(body) or privacy.optout(body)
+
+
+def project_keys(rows, project, hidden):
+    keys = set()
+    for r in rows:
+        if r["id"] in hidden or r["action"]=="mute" or source(r)=="agent":
+            continue
+        if "=" in r["body"] or "＝" in r["body"]:
+            for raw in sentences(r["body"]):
+                key = declared_key(setting_text(raw,project))
+                if key:
+                    keys.add(key)
+    return keys
+
+
+def local_change(db,project,text):
+    if not text.startswith(("约定：","决定：")) and not any(word in text[:32] for word in _CHANGES):
+        return False
+    rows = records(db,project,160)
+    hidden = {r["id"] for r in rows if hidden_note(r["body"])}
+    return bool(custom_field(text,project_keys(rows,project,hidden)))
+
+
 def decide(rows,focus="",sleep=True,current=""):
     """Build the effective projection. Raw notes and history are never rewritten."""
     now=datetime.now()
@@ -143,11 +214,18 @@ def decide(rows,focus="",sleep=True,current=""):
     parts={}
     out=Selection()
     out.original=sum(len(r['body']) for r in rows)
+    project = rows[0]["project"] if rows else ""
+    hidden = {r["id"] for r in rows if hidden_note(r["body"])}
+    keys = project_keys(rows,project,hidden)
+
+    def resolve(sentence):
+        return field_of(sentence) or custom_field(setting_text(sentence,project),keys)
+
     if current:
         # Shadow old matching settings before the new user instruction is persisted.
         for s in sentences(current):
-            slot=field_of(s)
-            if slot and not TENTATIVE.search(s) and REVISION.search(s):
+            slot=resolve(s)
+            if slot and not TENTATIVE.search(s) and (REVISION.search(s) or slot[0] in keys):
                 choices[slot[0]].append(((float("inf"),0,0),slot[1],True,None))
     for pos,r in enumerate(rows):
         ident=r["id"]
@@ -159,7 +237,7 @@ def decide(rows,focus="",sleep=True,current=""):
         elif origin=="agent":
             r.update(state="助手转述",reason="只作参考，没有独立核实")
         body=r["body"]
-        if privacy.sensitive(body) or privacy.optout(body):
+        if ident in hidden:
             # Suppress before both conflict resolution and lexical routing. Even
             # pinned or confirmed old notes must not be used as model context.
             r.update(state="仅本机",reason="可能含敏感值或要求不记录，不向助手提供")
@@ -170,7 +248,7 @@ def decide(rows,focus="",sleep=True,current=""):
             s=raw.strip()
             if not s:
                 continue
-            slot=field_of(s)
+            slot=resolve(s)
             uncertain=bool(TENTATIVE.search(s)) and not human
             tag=(ident,i)
             pieces.append((tag,s,slot,uncertain))
