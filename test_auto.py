@@ -115,3 +115,59 @@ class Automatic(unittest.TestCase):
         self.send("新建一个叫番茄钟的项目",2)
         self.send("新建会话：学习Python",3)
         self.assertTrue({"StarNote","番茄钟","学习Python"}<=set(et.run()["projects"]))
+
+    def test_read_only(self):
+        et.run("auto",settings={"write":False})
+        self.assertIn("四帧",self.send("桌宠要用什么",1))
+        self.send("新答案",1,stop=True)
+        self.send("帮我做一个音乐播放器",2)
+        self.assertEqual(len(et.run()["notes"]),2)
+        self.assertNotIn("音乐播放器",et.run()["projects"])
+
+    def test_write_only_and_disabled(self):
+        et.run("auto",settings={"recall":False})
+        self.assertFalse(self.send("帮我部署个人网站",1))
+        self.send("部署完毕",1,stop=True)
+        self.assertEqual(len(et.run()["notes"]),4)
+        et.run("auto",settings={"write":False})
+        self.assertFalse(self.send("个人网站",2))
+        self.assertEqual(len(et.run()["notes"]),4)
+
+    def test_off_during_turn(self):
+        self.send("桌宠",1)
+        et.run("auto",settings={"write":False})
+        et.run("auto",settings={"write":True,"create":False})
+        self.send("回复丢弃",1,stop=True)
+        self.send("新建一个叫星河的项目",2)
+        self.assertNotIn("星河",et.run()["projects"])
+        self.assertEqual(len(et.run()["notes"]),3)
+
+    def test_task_check(self):
+        self.assertNotIn("验收条件",self.send("桌宠是什么颜色",1))
+        self.assertIn("验收条件",self.send("重构桌宠动画",2))
+        et.run("auto",settings={"check":False})
+        self.assertNotIn("验收条件",self.send("重构桌宠动画",3))
+
+    def test_quality_and_size(self):
+        et.run("save",project="桌面宠物",body="颜色改成浅绿色。")
+        et.run("pin",project="桌面宠物",id=3,pinned=True)
+        for n in range(35):
+            et.run("save",project="桌面宠物",body=f"第{n}张背景图片的尺寸是 300 x 600，素材已经下载。")
+        et.run("auto",settings={"write":False})
+        light=self.send("桌宠呢",1)
+        et.run("auto",settings={"adaptive":False})
+        normal=self.send("桌宠呢",2)
+        self.assertLess(len(light),len(normal))
+        for s in (light,normal):
+            for word in ("浅绿色","四帧","例子","第34张"):
+                self.assertIn(word,s)
+            self.assertNotIn("发布网站",s)
+
+    def test_old_selection_revoked(self):
+        import re
+        self.send("桌宠",1)
+        self.send("个人网站",2)
+        code=re.search(r"pick ([0-9a-f]+)",self.send("之前那个",3))[1]
+        et.run("auto",settings={"recall":False})
+        with self.assertRaises(ValueError):
+            et.run("pick",code=code,number=1)

@@ -32,6 +32,15 @@ def run(op="list", **d):
             if op=="bridge":
                 return bridge.bridge(db,d["client"],d["event"])
             if op=="auto":
+                if "settings" in d:
+                    values=d["settings"]
+                    if not isinstance(values,dict) or any(k not in bridge.OPTIONS or type(v)!=bool for k,v in values.items()):
+                        raise ValueError("请检查记忆选项")
+                    db.executemany("INSERT OR REPLACE INTO et_options VALUES(?,?)",values.items())
+                    if not values.get("write",True) or not values.get("recall",True):
+                        db.execute("DELETE FROM et_choice")
+                        db.execute("DELETE FROM et_turn")
+                        db.execute("DELETE FROM et_active")
                 if "paused" in d:
                     db.execute("INSERT OR REPLACE INTO et_options VALUES('pause',?)",(int(bool(d["paused"])),))
                     db.execute("DELETE FROM et_active")

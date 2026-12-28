@@ -81,12 +81,14 @@ dialog .error{color:#aa3922}
 #count{margin-top:12px;color:var(--green)}
 @media(max-width:1050px){.layout{grid-template-columns:1fr}#side{grid-row:1;grid-template-columns:1fr 1fr}#intro svg{opacity:.35}}
 @media(max-width:750px){body{display:block}aside{padding:14px;display:block}.brand{margin:0 0 10px}aside button{width:auto;flex-shrink:0;margin:0}#add{float:right;margin:0;width:auto;padding:7px 10px}aside .caption,.base{display:none}nav{display:flex;overflow:auto;clear:both}main{padding:18px}.top{margin-bottom:12px}#intro{padding:18px}#intro p{max-width:100%}#intro svg{display:none}#side{grid-template-columns:1fr}.panel{padding:16px}h1{font-size:26px}}
+#controls input{display:inline;width:17px;height:17px;vertical-align:middle;margin:0 10px 0 0;accent-color:#12604f}
+#controls label{font-weight:400;margin:10px 0;cursor:pointer}
 </style>
 <aside>
 <button id="add">＋ 新建会话</button>
 <div class="brand"><svg viewBox="0 0 48 30" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M24 15C15-2 3 3 3 15s12 17 21 0S45-1 45 15s-12 14-18 5"/></svg>EverThread</div>
 <nav id="common"></nav><small class="caption">我的会话</small><nav id="spaces"></nav>
-<div class="base">●　记忆存本机　 ·　 v0.3.0</div>
+<div class="base">●　记忆存本机　 ·　 v0.4 预览</div>
 </aside>
 <main>
 <header class="top"><button id="auto" disabled>自动记忆</button><button id="copy" class="ghost">复制原文</button></header>
@@ -132,7 +134,15 @@ dialog .error{color:#aa3922}
 <h2>自动记忆</h2>
 <p id="running" style="margin:12px 0"></p>
 <div id="clients"></div>
-<p class="hint" style="margin:14px 0">匹配到项目时，只记下这次的提问和回复片段。下次聊到它，会把重点交给正在使用的助手。两个助手共用同名项目。说“这次别记”可跳过本轮。</p>
+<details id="controls" style="margin:16px 0"><summary style="cursor:pointer">选择要用的功能</summary>
+<label><input type="checkbox" data-key="recall">带上过去的记忆</label>
+<label><input type="checkbox" data-key="write">记下新对话</label>
+<label><input type="checkbox" data-key="create">遇到新项目时自动建会话</label>
+<label><input type="checkbox" data-key="adaptive">简单问题少带一些资料</label>
+<label><input type="checkbox" data-key="check">提醒助手先验证，再做复杂改动</label>
+<p class="hint">修改立即保存，适用于两个助手。关闭自动记录后，不再新建会话。关闭读取后，不会带入历史或发送验证提醒。</p>
+</details>
+<p class="hint" style="margin:14px 0">两个助手共用同名项目。说“这次别记”可跳过本轮。</p>
 <p class="hint">如还没安装，双击 Connect.cmd 连接。暂停会同时停止两个助手读写新记忆，不会删除旧记录。</p>
 <footer><button class="cancel">关闭</button><button id="toggle" class="go">暂停自动记忆</button></footer>
 </dialog>
@@ -360,9 +370,21 @@ $('#packCopy').onclick=async()=>{
 let paused=false
 function showAuto(info){
   paused=info.paused
+  const opts=info.settings
+  for(const input of document.querySelectorAll('#controls input')){
+    const key=input.dataset.key
+    input.checked=opts[key]
+    input.disabled=paused || (key==='create'&&!opts.write) || (['check','adaptive'].includes(key)&&!opts.recall)
+    input.onchange=async()=>{
+      const controls=document.querySelectorAll('#controls input')
+      controls.forEach(c=>c.disabled=true)
+      try{ showAuto(await api('auto',{settings:{[key]:input.checked}})) }
+      catch(e){ showAuto(info);alert('这次没能保存，请再试一次。') }
+    }
+  }
   $('#auto').disabled=false
   $('#auto').textContent=paused?'Ⅱ  自动记忆已暂停':(info.clients.length?'●  自动记忆':'自动记忆 · 查看连接')
-  $('#running').textContent=paused?'已暂停，照常聊天就好。':'聊到熟悉的项目，我会接着上次的进度。'
+  $('#running').textContent=paused?'已暂停，照常聊天就好。':!opts.recall?(opts.write?'只记录，不带入旧记忆。':'自动读取和记录都已关闭。'):opts.write?'聊到熟悉的项目，我会接着上次的进度。':'只带入旧记忆，不保存新对话正文。'
   $('#toggle').textContent=paused?'恢复自动记忆':'暂停自动记忆'
   $('#clients').replaceChildren()
   for (const name of ['Codex','DeepSeek Harness']){

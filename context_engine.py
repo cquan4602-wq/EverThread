@@ -11,7 +11,7 @@ STYLES = {
     "自定义": "",
 }
 DEFAULT = dict(style="自然", nickname="", preferences="", voice="", budget=1200)
-IMPORTANT = re.compile(r"决定|确定|改为|取消|必须|不要|待办|下一步|约定|目标|阻塞|TODO|decision|next step", re.I)
+IMPORTANT = re.compile(r"决定|确定|改为|取消|必须|不要|禁止|不能|不允许|仅限|不得|约束|只允许|验收|失败|不兼容|务必|must not|never|待办|下一步|约定|目标|阻塞|TODO|decision|next step", re.I)
 
 
 def validate(settings):
@@ -45,13 +45,16 @@ def header(name, profile):
     return prefix
 
 
-def compact(name, profile, notes, focus=""):
+def compact(name, profile, notes, focus="", *, adaptive=False):
     """Input ordered newest first. Score sentences, then restore source order."""
     prefix = header(name, profile)
     needles = [s.casefold() for s in re.split(r"[，,\s]+", focus) if s][:12]
     candidates = {}
     original = 0
+    recent=set()
     for note in notes:
+        if len(recent)<2:
+            recent.add(note["id"])
         original += len(note["body"])
         for pos, raw in enumerate(re.split(r"\n+|(?<=[。！？；])|(?<=[.!?])\s+", note["body"])):
             sentence = raw.strip()
@@ -62,15 +65,26 @@ def compact(name, profile, notes, focus=""):
                 continue
             folded = sentence.casefold()
             hits = sum(word in folded for word in needles)
-            priority = (note["pinned"], hits, bool(IMPORTANT.search(sentence)), note["id"], -pos)
+            important=bool(IMPORTANT.search(sentence))
+            if adaptive:
+                priority=(note["pinned"],important,hits,note["id"],-pos)
+            else:
+                priority=(note["pinned"],hits,important,note["id"],-pos)
             item = (priority, note["id"], pos, sentence)
             if sentence not in candidates or priority > candidates[sentence][0]:
                 candidates[sentence] = item
 
+    # A soft target, not a second hard cap. Never crowd out a critical line
+    # just to save characters. One ranking pass; no extra model request.
     remaining = profile["budget"] - len(prefix)
+    optional_limit = 400 if adaptive else profile["budget"]
     selected = []
     cut = 0
-    for _, ident, pos, sentence in sorted(candidates.values(), reverse=True):
+    for priority, ident, pos, sentence in sorted(candidates.values(), reverse=True):
+        must_keep = any(priority[:3]) or (ident in recent and pos == 0)
+        if adaptive and not must_keep:
+            if profile["budget"] - remaining + len(sentence) + len(str(ident)) + 3 > optional_limit:
+                continue
         label = f"\n#{ident} "
         room = remaining - len(label)
         if room < 1:
