@@ -20,8 +20,12 @@ if __name__=="__main__":
         et.HOME=Path(t)
         seed()
         et.run("auto",settings={"write":False})
+        failed=False
         for n in (256,400,800,1200):
             et.run("profile",project=PROJECT,settings={"budget":n})
             packet=ask(n)
-            print(n,len(packet),score(packet))
+            missing=score(packet)
+            failed |= bool(missing) or "另一项目的假办法" in packet
+            print(n,len(packet),missing)
         print(packet)
+        raise SystemExit(int(failed))
