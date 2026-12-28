@@ -437,6 +437,58 @@ class DoctorTraceBackupTests(unittest.TestCase):
         self.assertNotIn(secret_text, p.stderr)
         self.assertFalse(self.home.exists() and (self.home / "memory.db").exists())
 
+    # ---- 11. valid JSON event + run error must not create a missing DB -----
+    _ERROR_CHILD = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, os.environ['REPO_UNDER_TEST'])\n"
+        "import everthread, bridge\n"
+        "everthread.HOME = Path(os.environ['EVERTHREAD_HOME'])\n"
+        "def boom(*a, **k):\n"
+        "    raise RuntimeError('boom')\n"
+        "everthread.run = boom\n"
+        "bridge.main()\n"
+    )
+
+    def _run_error_child(self, event, home):
+        env = {**os.environ, "EVERTHREAD_HOME": str(home), "REPO_UNDER_TEST": str(et.SOURCE_DIR),
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        return subprocess.run(
+            [sys.executable, "-X", "utf8", "-c", self._ERROR_CHILD],
+            input=json.dumps(event), capture_output=True, text=True, encoding="utf-8",
+            errors="replace", env=env, timeout=60,
+        )
+
+    def test_bridge_main_valid_event_missing_db_creates_nothing(self):
+        home = self.root / "missing-home"
+        self.assertFalse(home.exists())
+        event = {"session_id": "s-missing", "turn_id": "t-1",
+                 "hook_event_name": "UserPromptSubmit", "prompt": "hello"}
+        p = self._run_error_child(event, home)
+        self.assertEqual(p.stdout.strip(), "{}")
+        self.assertIn("(RuntimeError)", p.stderr)
+        self.assertFalse(home.exists(), "error trace must not create EVERTHREAD_HOME or memory.db")
+        self.assertFalse((home / "memory.db").exists())
+
+    def test_bridge_main_error_writes_error_trace_for_existing_db(self):
+        et.run("create", project="宠物")
+        before = len(self.traces())
+        event = {"session_id": "s-err-raw", "turn_id": "turn-raw-9",
+                 "hook_event_name": "UserPromptSubmit", "prompt": "SENTINEL-BODY-5b1e"}
+        p = self._run_error_child(event, et.HOME)
+        self.assertEqual(p.stdout.strip(), "{}")
+        self.assertIn("(RuntimeError)", p.stderr)
+        self.assertNotIn("SENTINEL-BODY-5b1e", p.stderr)
+        rows = self.traces()
+        self.assertEqual(len(rows), before + 1)
+        row = rows[-1]
+        self.assertEqual((row["event"], row["outcome"], row["project"], row["reason"], row["packet_chars"]),
+                         ("UserPromptSubmit", "error", "", "RuntimeError", 0))
+        self.assertEqual(row["thread"], bridge.digest("s-err-raw"))
+        blob = " | ".join(str(v) for v in row.values())
+        for raw in ("s-err-raw", "turn-raw-9", "SENTINEL-BODY-5b1e"):
+            self.assertNotIn(raw, blob)
+
 
 if __name__ == "__main__":
     unittest.main()

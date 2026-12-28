@@ -339,6 +339,7 @@ def doctor(home=None):
         try:
             db = sqlite3.connect(uri, uri=True)
             db.row_factory = sqlite3.Row
+            db.execute("PRAGMA busy_timeout=1000")
             report["database"]["journal_mode"] = str(db.execute("PRAGMA journal_mode").fetchone()[0]).lower()
             report["database"]["synchronous"] = int(db.execute("PRAGMA synchronous").fetchone()[0])
             report["database"]["user_version"] = int(db.execute("PRAGMA user_version").fetchone()[0])

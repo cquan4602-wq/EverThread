@@ -69,7 +69,7 @@
   - 返回 `{"path": str(target), "size_bytes": ..., "notes": ..., "integrity": "ok"}`。
 - CLI：`op` 增加 `doctor`、`backup`，新增 `--json`、`--out`；`doctor [--json]` 在任何真实库操作前直接调用 `doctor()` 并 `sys.exit(0)`（即使库不存在也退出 0）；`backup --out <path>` 调 `backup_db`，失败打印中文错误并退出 1，成功打印 JSON；`--json` 仅用于 doctor，`--out` 仅用于 backup。
 
-### 3. `test_doctor.py`（新增，11 个测试，71 项总测试）
+### 3. `test_doctor.py`（新增，13 个测试，73 项总测试）
 
 | 测试 | 覆盖 |
 |---|---|
@@ -84,6 +84,8 @@
 | `test_legacy_db_doctor_readonly_then_list_upgrades` | 只有 `projects`+`notes` 的旧库：doctor 不崩溃、`schema_ready=false`、`trace_available=false`、mtime/size 不变、不建 WAL、不建表；随后 `et.run("list")` 原地补建 `et_trace` 等表、`user_version==2`、两条旧 record 的 id 和正文完好 |
 | `test_cli_doctor_and_backup_smoke` | 子进程 CLI：`doctor` 中文摘要、`doctor --json`、`backup --out <tmpfile>` 成功且 integrity=ok，已存在目标再次 backup 非零退出且不覆盖 |
 | `test_bridge_main_error_hides_input` | `bridge.main()` 读坏 JSON：退出 0、stdout `{}`、stderr 只出现 `(JSONDecodeError)`，不回显原始输入哨兵，也不建库 |
+| `test_bridge_main_valid_event_missing_db_creates_nothing` | 有效 JSON 事件（含 session_id/turn_id/hook_event_name）且 HOME/memory.db 不存在、`run("bridge")` 抛 RuntimeError：stdout `{}`、stderr 只含 `(RuntimeError)`，**不创建 HOME 目录或 memory.db** |
+| `test_bridge_main_error_writes_error_trace_for_existing_db` | 已有初始化库、`run("bridge")` 抛 RuntimeError：et_trace 新增一条 `event=UserPromptSubmit, outcome=error, project="", reason=RuntimeError, packet_chars=0`，thread 为 digest，原始 session/turn id 与 prompt 不落库 |
 
 ### 4. `README.md`
 
@@ -95,7 +97,7 @@
 
 | 验收项 | 结果 |
 |---|---|
-| `python -X utf8 -m unittest -v` | **Ran 71 tests in 16.102s，OK**（退出码 0；原 60 项未删改，新增 11 项）；`test_doctor` 单独运行为 Ran 11 tests in 5.485s OK |
+| `python -X utf8 -m unittest -v` | **Ran 73 tests in 20.364s，OK**（退出码 0；原 60 项未删改，新增 13 项）；`test_doctor` 单独运行为 Ran 13 tests in 7.302s OK |
 | `python -X utf8 audit_memory.py` | **15/15** |
 | `python -X utf8 casual_test.py` | **Codex 19/19；DeepSeek Harness 19/19** |
 | `python -X utf8 long_test.py` | **256/400/800/1200 四档均 `[]`**（398 / 494 / 494 / 494 字符） |
@@ -123,10 +125,34 @@
 
 ## 三、未覆盖边界与剩余风险
 
-1. **`error` 轨迹是尽力而为**：只有经 `bridge.main()` 的异常才会在回滚后用独立连接补写 `error` 行（`reason` 为异常类名）；若数据库本身被锁死或磁盘不可写，这次补写也可能失败而被忽略。直接调用 `bridge.bridge()` 抛异常时由调用方事务回滚，不会留下 `error` 行。本批没有针对 `error` 行的专门单元测试（只测了 `bridge.main` 坏 JSON 时 stderr 不回显输入、不建库）。
-2. **`doctor` 的 `synchronous` 字段**：它是在只读连接上执行 `PRAGMA synchronous` 得到的值（默认 `2=FULL`），不是某个钩子写连接上的 `NORMAL`；因为 `synchronous` 是连接级设置，JSON 里只能如实报告当前只读连接的值。若数据库文件损坏、不是有效 SQLite 或只读连接失败，`doctor` 只在 `database.error` 记录异常类名、其余字段保持默认，不保证进一步诊断。
+1. **`error` 轨迹是尽力而为，且补丁后不创建空库**：经 `bridge.main()` 的异常在回滚后由 `_trace_error` 用独立连接补写 `error` 行（`reason` 为异常类名）。`_trace_error` 现在先确认 `HOME/memory.db` 已存在且 et_trace 表存在，否则直接返回——不会为错误记录新建目录/空库，也不会在旧库缺表时白开连接；已有库的 `error` 行写入已有专门单测（见上表）。若数据库被锁死或磁盘不可写，补写仍可能失败并被忽略；直接调用 `bridge.bridge()` 抛异常时由调用方事务回滚，不会留下 `error` 行。
+2. **`doctor` 的 `synchronous` 字段与锁容忍**：它是在只读连接上执行 `PRAGMA synchronous` 得到的值（默认 `2=FULL`），不是某个钩子写连接上的 `NORMAL`；因为 `synchronous` 是连接级设置，JSON 里只能如实报告当前只读连接的值。只读连接现在设置 `PRAGMA busy_timeout=1000`，对尚未切 WAL 且恰有短写锁的旧 delete 库会先等最多约 1 秒再报告错误；仍不保证面对永久锁/损坏库能成功诊断，此类情况只在 `database.error` 记录异常类名，其余字段保持默认。
 3. **轨迹口径选择**：Stop 没有对应 turn 记录时记 `skipped_dup_turn`（`reason=no_turn_record`）；已经是第二次 Stop 记 `skipped_dup_turn`（`reason=already_done`）；`skipped_empty` / `skipped_dup_turn` 在已知项目时 `project` 保留原项目（隐私类仍为空）。`packet_chars` 只在 `injected` 时非零，`dedup` 即使仍返回 `PLAIN` 也为 0。裁剪用 `id <= MAX(id)-200`，`AUTOINCREMENT` 有空洞时可能少于 200 条，但最新 rows 不会被删。
 4. **备份边界**：`backup_db` 调用 `connect_db(home=...)` 打开源连接，因此如果源库原来是旧的 rollback-journal 模式，备份行为会像正常打开一样把源库原地切换到 WAL 并设 `synchronous=NORMAL`（非只读操作；`doctor` 才承诺严格只读）。对损坏数据库、磁盘满、目标目录无权限、同一秒内重复向目录输出同名备份的异常路径没有逐一单元测试（已有完整性校验失败删除产物的代码路径，但未构造损坏场景验证）；`PRAGMA integrity_check` 只确认 SQLite 结构完整，不证明备份不含敏感数据（备份就是完整数据库，应按敏感文件保管）。
 5. **只测了本机环境**：仅 Windows + Python 3.15.2 + Node v22.22.2 实测；未在 Python 3.10–3.14、macOS、Linux 上跑新测试。`test_doctor.py` 的旧库 mtime 不变断言、热备份活跃事务时序在慢速/特殊文件系统 CI 上可能需要注意；本分支未推送，CI 尚未实际运行。
 6. **范围约束保持**：未改隐私、路由、改口规则、未改面板/连接器安装逻辑、未做导入/清理/LLM；`independent_eval.py` 仍是 54/56（route-07、route-11 两条已知漏判未修），这是任务书要求保持的基线。版本号/安装脚本里的 0.6.1 标识未在本分支统一改动。
 7. **隔离状态**：所有验证使用临时 `EVERTHREAD_HOME`；真实 `~/.everthread/memory.db`、`~/.everthread/connector-0.6` 未读取/未替换；未合并 main、未推送 GitHub。分支：`feat/0.6.3-doctor-trace-backup`。
+
+## 四、提交后复核补丁：`_trace_error` 误建空库 + doctor 读锁等待
+
+提交 `773ac51` 后的交叉复核发现：当输入是**合法 JSON 事件**（含 session_id/turn_id/hook_event_name）、`run("bridge", ...)` 抛异常且 `HOME/memory.db` 尚不存在时，`_trace_error` 调用 `everthread.connect_db(timeout=1)` 会新建 HOME 目录与一枚无表的空 `memory.db`，随后 `INSERT INTO et_trace` 抛 `no such table: et_trace`（在 `main()` 中被吞掉），留下无效空库。原测试只覆盖了坏 JSON（`event=None` 早退），未覆盖此路径。
+
+**复现（修复前，独立临时 HOME）**：有效 JSON 事件 + `everthread.run` 替换为抛 `RuntimeError("boom")`：
+
+```
+stdout: {}
+stderr: EverThread: skipped this turn (RuntimeError)
+home exists after: True
+memory.db exists after: True
+memory.db size: 4096
+```
+
+**修复**：
+
+- `bridge._trace_error` 不再调用 `everthread.connect_db`；改为先用 `dbfile.is_file()` 判断 `everthread.HOME/"memory.db"`（及 `HOME` 目录）已存在，不存在立即返回；存在时用普通 `sqlite3.connect(str(dbfile), timeout=1)` 打开，先查 `sqlite_master` 是否存在 `et_trace` 表，缺表也直接返回（不迁移旧库、不建表、不写任何东西）；只有两者都满足才 `_trace(... outcome="error" ...)` 并提交。
+- `everthread.doctor` 的只读连接增加 `PRAGMA busy_timeout=1000`，仅连接级等待参数，不写库，便于对短暂持有写锁的旧 delete 库给出报告。
+- `test_doctor.py` 增加 2 个测试（现共 13 个）：
+  - `test_bridge_main_valid_event_missing_db_creates_nothing`：子进程用有效 JSON 事件调用 `bridge.main()`，其中 `everthread.run` 被替换为抛 `RuntimeError`；断言 stdout `{}`、stderr 含 `(RuntimeError)`、**HOME 目录与 memory.db 均不存在**。
+  - `test_bridge_main_error_writes_error_trace_for_existing_db`：初始化隔离库后同样触发错误；断言 `et_trace` 新增且仅新增一行 `event=UserPromptSubmit, outcome=error, project="", reason=RuntimeError, packet_chars=0`，`thread=digest(session_id)`，原始 session_id/turn_id/prompt 哨兵不出现在行内或 stderr。
+
+**修复后复测**：同一复现脚本输出 `stdout: {}`、`stderr: EverThread: skipped this turn (RuntimeError)`、`home exists after: False`、`memory.db exists after: False`；`test_doctor` Ran 13 tests OK；全量 `unittest` Ran 73 tests OK；audit_memory 15/15、casual_test 双端 19/19、long_test 四档 `[]`、compare 6/6、independent_eval 仍 54/56（仅 route-07/route-11，误判 0）。改动只在本地分支 `feat/0.6.3-doctor-trace-backup`；未合并 main、未推送 GitHub、未触碰真实 `~/.everthread` 与已安装 connector。

@@ -4,6 +4,7 @@ import memory, ledger
 import json
 import re
 import secrets
+import sqlite3
 import sys
 from pathlib import Path
 import time
@@ -423,7 +424,11 @@ def bridge(db, client, event):
 
 
 def _trace_error(everthread, client, event, t0, exc):
-    """Best-effort error row in a fresh transaction (the failed one rolled back)."""
+    """Best-effort error row in a separate connection (the failed transaction rolled back).
+
+    Never creates EVERTHREAD_HOME / memory.db and never migrates a legacy DB
+    just to record an error: both the database file and et_trace must already exist.
+    """
     if not isinstance(event, dict):
         return
     sid=event.get("session_id")
@@ -431,9 +436,14 @@ def _trace_error(everthread, client, event, t0, exc):
     kind=event.get("hook_event_name")
     if event.get("agent_id") or not sid or tid is None or kind not in ("UserPromptSubmit","Stop"):
         return
+    dbfile=Path(everthread.HOME)/"memory.db"
+    if not dbfile.is_file():
+        return
     db=None
     try:
-        db=everthread.connect_db(timeout=1)
+        db=sqlite3.connect(str(dbfile), timeout=1)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='et_trace'").fetchone() is None:
+            return
         with db:
             _trace(db, client, digest(sid), kind, "error", reason=type(exc).__name__, t0=t0)
     finally:
