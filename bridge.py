@@ -1,6 +1,6 @@
 """Local routing shared by Codex and DeepSeek Harness. No network or transcript reads."""
 import hashlib
-import memory, ledger
+import memory, ledger, privacy
 import json
 import re
 import secrets
@@ -37,80 +37,6 @@ CREATE TABLE IF NOT EXISTS et_trace(
 """
 PLAIN = ("用简单的日常说法，直接说要做什么、为什么。没必要时不用解释过程，"
          "不要播报分类、切换、压缩等后台动作。")
-# 明确说“这一轮别记/不保存”：整轮跳过，既不召回也不写入（和以前一样）；
-# 排除“不要记录日志”“不保存明文/密码”等描述系统设计的正常开发句式。
-_NOT_CLAUSE = r"[^，,。；;！？!?\n]{0,8}"
-_OPTOUT_PATTERN = (
-    r"(?<![特分识类级区性差个告])别记(?!{gap}(?:日志|耗时|指标|流水|审计))"
-    r"|不要记录(?!{gap}(?:日志|耗时|指标|流水|审计|明文))"
-    r"|不要记(?!录)(?!{gap}(?:日志|耗时|指标|流水|审计))"
-    r"|不记录(?!{gap}(?:日志|耗时|指标|流水|审计|明文))"
-    r"|不保存(?!明文|密码|私钥|密钥|口令|令牌|凭据|敏感|日志|副本|原图|原文件|用户|数据|到库|到数据库|进数据库|在前端|在本地|在客户端)"
-    r"|隐私模式|off the record|do not (?:remember|save)"
-).replace("{gap}", _NOT_CLAUSE)
-OPTOUT = re.compile(
-    _OPTOUT_PATTERN,
-    re.I,
-)
-
-# 只是提到“密码、token、API key、验证码”是在正常聊开发；只有出现真实凭据样子的值
-# 才当作敏感内容：常见 token 前缀 / PEM 头、数据库连接串口令、Authorization/Bearer 后的凭据值、
-# 或“关键词 + 是/为/:/=/改成/设为/换成…”后紧跟的凭据样字符串。
-_CRED_SEG = r"[A-Za-z0-9!@#$%^&*_.+\-/]"
-_CRED_VALUE = (
-    r"[A-Za-z0-9](?:" + _CRED_SEG + r"{2,}|"
-    + _CRED_SEG + r"*\(" + _CRED_SEG + r"+\)" + _CRED_SEG + r"+)"
-)
-_CRED_END = r"(?![A-Za-z0-9_(\[\{.])"   # 后面紧跟 ( [ { . 时是代码/调用，不是凭据
-_OPEN_QUOTE = r"[\"'“‘`]?"
-_NOT_PLAIN_WORD = (
-    r"(?!(?:empty|null|none|missing|required|invalid|expired|wrong|correct|optional|hidden|masked|"
-    r"shown|visible|undefined|true|false|set|unset|changed|updated|reset|forgotten|here|this|that|"
-    r"there|not|your|my|any|all|every|some|more|less|long|short|strong|weak|valid|enabled|disabled|"
-    r"str|int|float|bool|bytes|string|number|boolean|object|array|dict|list|void|any|unknown|never|"
-    r"minimum|maximum|min|max|type|types|value|values|field|fields|param|params|variable|function|"
-    r"method|class|interface|request|response|hash|hashed|encrypt|encrypted|decrypt|decrypted|"
-    r"salted|plaintext|plain|blank|default|placeholder|example|sample|dummy|mock|fake|old|new|"
-    r"revoked|rotated|refreshed|issued|leaked|exposed|hardcoded|readonly|nullable|stored|saved|"
-    r"sent|received|needed|used|matched|mismatch|denied|failed|error|jwt|oauth|bearer|cookie|"
-    r"header|session|bcrypt|argon2|pbkdf2|scrypt|sha-?\d+|md5|aes|rsa|hmac|uuid|hex|base64|ocr|svg|"
-    r"png|jpg|gif|regex|refresh|rotate|env|config|cfg|auto|manual|local|remote|authentication|"
-    r"authorization|scheme|flow|mechanism|credential|credentials|standard|approach|pattern|support|"
-    r"supported|documentation|docs|spec|specification|rfc|mode)"
-    r"(?=$|[\s,，。;；!?！？|:\"'”’\)\]\}）】》>]|\.(?=$|[\s,，。;；!?！？])))"
-)
-_ASSIGN = r"(?:[:=：]|is\b|改成了|改成|改为|设成|设为|设置为|换成|换为|重置为|是|为)"
-_CRED_KEYWORD = (
-    r"(?<![A-Za-z0-9])(?:password|passwd|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?token|"
-    r"refresh[ _-]?token|secret[ _-]?key|client[ _-]?secret|npm[ _-]?token)"
-)
-_CN_CRED_KEYWORD = r"(?:密码|口令|私钥|验证码|密钥|秘钥|令牌)"
-_DB_URI = (
-    r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|oracle)"
-    r"://[^:/\s@]*:(?!(?:password|pass|pwd|secret|<[^>]*>|\$\{[^}]*\}|\.\.\.|xxx+|\*{3,})@)"
-    r"[^@\s]{3,}@[^\s]+"
-)
-SECRET = re.compile(
-    r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{12,}"
-    r"|(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}"
-    r"|(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{10,}"
-    r"|(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}"
-    r"|(?<![A-Za-z0-9])hf_[A-Za-z0-9]{20,}"
-    r"|(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])"
-    r"|(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}"
-    r"|(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])"
-    r"|-----BEGIN"
-    r"|" + _DB_URI +
-    r"|authorization\s*[:=]\s*(?:basic|bearer|token)\s+" + _NOT_PLAIN_WORD + r"[A-Za-z0-9._~+/=\-]{8,}"
-    r"|bearer(?:\s*[:=]\s*|\s+)" + _NOT_PLAIN_WORD + r"[A-Za-z0-9._~+/=\-]{8,}"
-    r"|" + _CRED_KEYWORD + r"\s*" + _ASSIGN + r"\s*" + _OPEN_QUOTE + _NOT_PLAIN_WORD + _CRED_VALUE + _CRED_END +
-    r"|" + _CN_CRED_KEYWORD + r"\s*" + _ASSIGN + r"\s*" + _OPEN_QUOTE + _NOT_PLAIN_WORD + _CRED_VALUE + _CRED_END +
-    r"|" + _CN_CRED_KEYWORD + r"\s+" + _OPEN_QUOTE + _NOT_PLAIN_WORD + _CRED_VALUE + _CRED_END,
-    re.I,
-)
-# 提示词仍用“整轮跳过”的判断（明确别记，或出现疑似凭据）；
-# 助手回复只用 SECRET，避免正常讨论密码/token 的回复被丢掉。
-PRIVATE = re.compile(r"(?:" + OPTOUT.pattern + r")|(?:" + SECRET.pattern + r")", re.I)
 NAMED = re.compile(r"(?:新建|创建|新开|做|开发|写|搭建)(?:一个|一款|个)?(?:叫做?|名为|项目[：:]|会话[：:])\s*[「“《\"]?([\w·-]{2,32}?)(?:的项目|的软件|的应用|的会话)?(?=[」”》\"，。！、,：:\s!?？]|$)")
 REFERENCE = re.compile(r"上次那个|之前那个|先前那个|前一个项目|之前的项目|之前做的|上回那个|另一个项目|以前那个|还记得")
 NEW = re.compile(r"(?:新建|创建|新开|做|开发|写|搭建)(?:一个新的|一个|一款|新的|个(?!人))?"
@@ -176,7 +102,7 @@ def mentioned(names,text):
 
 
 def choose(db, text, previous, settings):
-    names = {n:t for n,t in db.execute("SELECT name,tags FROM projects") if n not in SYSTEM_SPACES}
+    names = {n:t for n,t in db.execute("SELECT name,tags FROM projects") if n not in SYSTEM_SPACES and not privacy.sensitive(n)}
     matches=mentioned(names,text)
     if matches:
         return (matches[0],"match") if len(matches)==1 else ("","ambiguous")
@@ -313,7 +239,7 @@ def bridge(db, client, event):
         reply=(event.get("last_assistant_message") or "").strip()
         if not reply:
             trace("skipped_empty", project=record[0], reason="empty_reply")
-        elif SECRET.search(reply):
+        elif privacy.sensitive(reply):
             trace("skipped_reply_secret", reason="secret")
         else:
             ledger.save(db,record[0],"回复："+reply[:2000],"agent")
@@ -334,9 +260,9 @@ def bridge(db, client, event):
         db.execute(clear,key[:2])
         trace("skipped_toolong", reason="too_long")
         return ""
-    if PRIVATE.search(text):
+    if privacy.optout(text) or privacy.sensitive(text):
         db.execute(clear,key[:2])
-        if OPTOUT.search(text):
+        if privacy.optout(text):
             trace("skipped_optout", reason="optout")
         else:
             trace("skipped_secret", reason="secret")
@@ -344,7 +270,7 @@ def bridge(db, client, event):
     paused=PAUSE_PROJECT.match(text)
     if paused:
         target=paused[2] or ""
-        names={n:t for n,t in db.execute("SELECT name,tags FROM projects") if n not in SYSTEM_SPACES}
+        names={n:t for n,t in db.execute("SELECT name,tags FROM projects") if n not in SYSTEM_SPACES and not privacy.sensitive(n)}
         if SWITCH.match(target) and len(mentioned(names,target))==1:
             # Don't save the abandoned project's name in the destination.
             text=target
@@ -359,6 +285,7 @@ def bridge(db, client, event):
     if settings["recall"] and reason=="reference":
         recent=[r[0] for r in db.execute("""SELECT project FROM et_turn WHERE client=? AND thread=?
              GROUP BY project ORDER BY max(seen) DESC,max(rowid) DESC LIMIT 3""",key[:2])]
+        recent=[name for name in recent if not privacy.sensitive(name)]
         if "另一个" in text or "前一个项目" in text:
             recent=[name for name in recent if name!=previous]
         if len(recent)==1:

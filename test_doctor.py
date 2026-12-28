@@ -83,7 +83,13 @@ class DoctorTraceBackupTests(unittest.TestCase):
         et.run("create", project="自检项目")
         sentinel = "DOCTOR-BODY-SENTINEL-7f3a"
         fake = "sk-test-doctor-000000000000000000000000"
-        et.run("save", project="自检项目", body=f"决定：{sentinel}；假凭据 {fake}")
+        body=f"决定：{sentinel}；假凭据 {fake}"
+        with self.assertRaises(ValueError):
+            et.run("save", project="自检项目", body=body)
+        # Simulate an older database containing a sensitive note.
+        from contextlib import closing
+        with closing(sqlite3.connect(et.HOME/"memory.db")) as db, db:
+            db.execute("INSERT INTO notes(project,body) VALUES(?,?)", ("自检项目",body))
         r = self.cli("doctor", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         data = json.loads(r.stdout)
@@ -121,7 +127,8 @@ class DoctorTraceBackupTests(unittest.TestCase):
         self.assertTrue(report["connector_dir_exists"])
         files = report["files"]
         self.assertEqual(set(files), set(et.CONNECTOR_FILES))
-        self.assertEqual(len(files), 10)
+        self.assertEqual(len(files), 11)
+        self.assertEqual(files["privacy.py"]["status"], "match")
         self.assertEqual(files["bridge.py"]["status"], "outdated")
         self.assertEqual(files["index.html"]["status"], "missing")
         self.assertIsNone(files["index.html"]["installed"])

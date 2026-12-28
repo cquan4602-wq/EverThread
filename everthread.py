@@ -3,7 +3,7 @@ import hashlib, platform, shutil, subprocess
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
-import bridge, memory, ledger
+import bridge, memory, ledger, privacy
 from context_engine import DEFAULT, STYLES, SYSTEM_SPACES, compact, validate, header
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -163,6 +163,8 @@ def run(op="list", **d):
             p = d.get("project","").strip()
             body = d.get("body","").strip()
             if op == "create":
+                if privacy.sensitive(p) or privacy.sensitive(d.get("tags","")):
+                    raise ValueError("名称或关键词可能含敏感值。")
                 if not p or len(p)>50 or p in projects:
                     raise ValueError("请输入不重复的空间名（1–50 字）")
                 db.execute("INSERT INTO projects VALUES(?,?)",(p,d.get("tags","")))
@@ -176,6 +178,8 @@ def run(op="list", **d):
                 profile = validate(json.loads(row[0]) if row else {})
                 if op == "profile":
                     if "settings" in d:
+                        if any(privacy.sensitive(v) for v in d["settings"].values() if isinstance(v,str)):
+                            raise ValueError("会话设置可能含敏感值，请移除后再保存。")
                         profile = validate({**profile, **d["settings"]})
                         header(p, profile)
                         db.execute("INSERT OR REPLACE INTO profiles VALUES (?,?)",
@@ -204,6 +208,8 @@ def run(op="list", **d):
                 if op=="save":
                     if not body:
                         raise ValueError("请填写记忆")
+                    if privacy.sensitive(body):
+                        raise ValueError("这条内容可能含敏感值，请移除后再保存。")
                     ledger.save(db,p,body,"manual")
                     memory.index_notes(db)
                 elif op=="move":
@@ -234,7 +240,7 @@ def run(op="list", **d):
 
 
 CONNECTOR_FILES = (
-    "bridge.py", "ledger.py", "memory.py", "context_engine.py", "everthread.py",
+    "bridge.py", "privacy.py", "ledger.py", "memory.py", "context_engine.py", "everthread.py",
     "index.html", "connect.py", "dsh/package.json", "dsh/index.js", "dsh/cordis.patch.yml",
 )
 SOURCE_DIR = Path(__file__).resolve().parent

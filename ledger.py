@@ -2,6 +2,7 @@
 from collections import defaultdict
 from datetime import datetime, timedelta
 import re
+import privacy
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS et_source(note INTEGER PRIMARY KEY, role TEXT NOT NULL);
@@ -158,6 +159,12 @@ def decide(rows,focus="",sleep=True,current=""):
         elif origin=="agent":
             r.update(state="助手转述",reason="只作参考，没有独立核实")
         body=r["body"]
+        if privacy.sensitive(body) or privacy.optout(body):
+            # Suppress before both conflict resolution and lexical routing. Even
+            # pinned or confirmed old notes must not be used as model context.
+            r.update(state="仅本机",reason="可能含敏感值或要求不记录，不向助手提供")
+            parts[ident]=[]
+            continue
         pieces=[]
         for i,raw in enumerate(sentences(body)):
             s=raw.strip()
@@ -200,7 +207,9 @@ def decide(rows,focus="",sleep=True,current=""):
         kept=[]
         rejected=[]
         agent=source(r)=="agent" and not r["confirmed"]
-        if r["action"]=="mute":
+        if r["state"]=="仅本机":
+            pass
+        elif r["action"]=="mute":
             r.update(state="已忽略",reason="你选择了不再带上，仍可恢复")
         elif r["state"]!="已休眠":
             for tag,s,slot,uncertain in parts[ident]:
