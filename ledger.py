@@ -95,8 +95,7 @@ def review(db,project,ident,action):
           (SELECT max(id) FROM notes),(SELECT coalesce(max(seq),0)+1 FROM et_review))""",(ident,action))
     db.execute("DELETE FROM et_sent WHERE project=?",(project,))
     refresh_evidence_for_note(db,ident)
-    if action=="confirm":
-        link_note(db,project,ident)
+    sync_links(db,project)
 
 
 def field_of(sentence):
@@ -320,6 +319,23 @@ def _codes(body):
     return {m.upper() for m in _CODE_RE.findall(_clean_body(body))}
 
 
+def link_role(body,role="",action="auto"):
+    """Single eligibility rule shared by incremental saves and full link rebuilds."""
+    if action in ("deny","mute") or not body:
+        return None
+    if privacy.optout(body) or privacy.sensitive(body):
+        return None
+    origin=_origin(body,role)
+    if origin=="agent" and action!="confirm":
+        return None
+    clean=_clean_body(body)
+    if RESOLUTION_RE.search(clean):
+        return "fix"
+    if FAILURE_RE.search(clean):
+        return "fail"
+    return None
+
+
 def sync_links(db,project):
     """Rebuild traceable failure→solution links for one project (bounded, no cross-project)."""
     db.execute("DELETE FROM et_link WHERE project=? AND relation='failure_solution'",(project,))
@@ -331,16 +347,18 @@ def sync_links(db,project):
     fixes=[]
     for row in rows:
         ident,body,role,action=row[0],row[1],row[2],row[3]
+        role_kind=link_role(body,role,action)
+        if not role_kind:
+            continue
         clean=_clean_body(body)
         if not clean:
             continue
         codes=_codes(clean)
         if not codes:
             continue
-        origin=_origin(body,role)
-        if RESOLUTION_RE.search(clean) and not (origin=="agent" and action!="confirm"):
+        if role_kind=="fix":
             fixes.append((ident,codes))
-        elif FAILURE_RE.search(clean) and not RESOLUTION_RE.search(clean):
+        else:
             fails.append((ident,codes,condition_from(body)))
     now=int(datetime.now().timestamp())
     for code in {c for _,cs,_ in fails for c in cs}:
@@ -355,47 +373,8 @@ def sync_links(db,project):
 
 
 def link_note(db,project,ident):
-    """Incrementally link a newly saved/confirmed failure or solution to recent peers."""
-    row=db.execute("""SELECT n.body,coalesce(s.role,'') AS role,
-        coalesce(v.action,'auto') AS action FROM notes n
-        LEFT JOIN et_source s ON s.note=n.id LEFT JOIN et_review v ON v.note=n.id
-        WHERE n.id=?""",(ident,)).fetchone()
-    if not row:
-        return
-    body,role,action=row[0],row[1],row[2]
-    clean=_clean_body(body)
-    codes=_codes(clean)
-    if not codes:
-        return
-    origin=_origin(body,role)
-    new_fix=bool(RESOLUTION_RE.search(clean)) and not (origin=="agent" and action!="confirm")
-    new_fail=bool(FAILURE_RE.search(clean)) and not RESOLUTION_RE.search(clean)
-    if not (new_fix or new_fail):
-        return
-    others=db.execute("""SELECT n.id,n.body,coalesce(s.role,'') AS role,
-        coalesce(v.action,'auto') AS action FROM notes n
-        LEFT JOIN et_source s ON s.note=n.id LEFT JOIN et_review v ON v.note=n.id
-        WHERE n.project=? AND n.id<>? ORDER BY n.id DESC LIMIT 400""",(project,ident)).fetchall()
-    now=int(datetime.now().timestamp())
-    for other in others:
-        oid,obody,orole,oaction=other[0],other[1],other[2],other[3]
-        oclean=_clean_body(obody)
-        ocodes=_codes(oclean)
-        if not (codes & ocodes):
-            continue
-        o_origin=_origin(obody,orole)
-        o_fix=bool(RESOLUTION_RE.search(oclean)) and not (o_origin=="agent" and oaction!="confirm")
-        o_fail=bool(FAILURE_RE.search(oclean)) and not RESOLUTION_RE.search(oclean)
-        if new_fail and o_fix:
-            fail_id,fail_body,fix_id=ident,body,oid
-        elif new_fix and o_fail:
-            fail_id,fail_body,fix_id=oid,obody,ident
-        else:
-            continue
-        db.execute("""INSERT OR IGNORE INTO et_link
-            (project,source,target,relation,condition,status,updated)
-            VALUES(?,?,?,?,?,?,?)""",
-            (project,fail_id,fix_id,"failure_solution",condition_from(fail_body),"active",now))
+    """Keep incremental saves and explicit rebuilds identical by construction."""
+    sync_links(db,project)
 
 
 def sync_evidence(db,project=None):

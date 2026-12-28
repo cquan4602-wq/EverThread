@@ -230,10 +230,13 @@ def run(op="list", **d):
                     ledger.save(db,p,body,"manual")
                     memory.index_notes(db)
                 elif op=="move":
+                    old_row=db.execute("SELECT project FROM notes WHERE id=?", (d["id"],)).fetchone()
                     db.execute("DELETE FROM pins WHERE note=?", (d["id"],))
                     db.execute("UPDATE notes SET project=? WHERE id=?",(p,d["id"]))
                     ledger.refresh_evidence_for_note(db,d["id"])
                     ledger.sync_links(db,p)
+                    if old_row and old_row[0]!=p:
+                        ledger.sync_links(db,old_row[0])
                 else:
                     return [dict(x) for x in db.execute("SELECT * FROM notes WHERE project=? AND instr(lower(body),lower(?)) ORDER BY id DESC LIMIT 8",(p,body))]
             elif op=="delete":

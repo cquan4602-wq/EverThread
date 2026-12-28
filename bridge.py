@@ -220,12 +220,26 @@ def _alias_store(db,project,alias,norm,now):
 def _refresh_alias_states(db):
     rows=db.execute("""SELECT project,norm,score FROM et_alias
         WHERE owner=? AND score>0""",(ALIAS_OWNER,)).fetchall()
-    shared={}
+    positions={}
     for project,norm,score in rows:
-        shared.setdefault(norm,set()).add(project)
+        ev=db.execute("""SELECT kind,MAX(rowid) FROM et_alias_evidence
+            WHERE owner=? AND project=? AND norm=? GROUP BY kind""",(ALIAS_OWNER,project,norm)).fetchall()
+        positions[(project,norm)]={r[0]:r[1] for r in ev}
+    active={}
+    for project,norm,score in rows:
+        pos=positions[(project,norm)]
+        denied=bool(pos.get("deny") and (not pos.get("explicit") or pos["deny"]>pos["explicit"]))
+        if not denied:
+            active.setdefault(norm,set()).add(project)
     for project,norm,score in rows:
         _,counts=_alias_score_counts(db,project,norm)
-        state="shared" if len(shared.get(norm,()))>1 else ("trusted" if score>=3 else "candidate")
+        pos=positions[(project,norm)]
+        if pos.get("deny") and (not pos.get("explicit") or pos["deny"]>pos["explicit"]):
+            state="denied"
+        elif len(active.get(norm,()))>1:
+            state="shared"
+        else:
+            state="trusted" if score>=3 else "candidate"
         derived=0 if counts.get("explicit",0) else 1
         db.execute("""UPDATE et_alias SET state=?,derived=?,explicit_count=?
             WHERE owner=? AND project=? AND norm=?""",
@@ -322,8 +336,19 @@ def alias_learn(db,thread,turn,text,now=None):
         if not alias:
             continue
         norm=_alias_norm(alias)
-        if _alias_evidence_add(db,project,alias,norm,"explicit",thread,
-                               digest("explicit|"+project+"|"+norm),now):
+        ev_digest=digest("explicit|"+project+"|"+norm)
+        inserted=_alias_evidence_add(db,project,alias,norm,"explicit",thread,ev_digest,now)
+        if not inserted:
+            current=db.execute("""SELECT state FROM et_alias
+                WHERE owner=? AND project=? AND norm=?""",(ALIAS_OWNER,project,norm)).fetchone()
+            if current and current[0]=="denied":
+                # Re-declaring a suspended alias is new explicit evidence for
+                # ordering, but must not inflate the per-thread evidence count.
+                db.execute("""DELETE FROM et_alias_evidence WHERE owner=? AND project=? AND norm=?
+                    AND kind='explicit' AND thread=? AND digest=?""",
+                    (ALIAS_OWNER,project,norm,thread,ev_digest))
+                inserted=_alias_evidence_add(db,project,alias,norm,"explicit",thread,ev_digest,now)
+        if inserted:
             _alias_store(db,project,alias,norm,now)
             learned.append((project,alias))
             core=alias
@@ -340,12 +365,17 @@ def alias_learn(db,thread,turn,text,now=None):
     return {"learned":learned,"denied":denied}
 
 
-def alias_matches(db,text,names):
-    rows=db.execute("""SELECT project,alias,norm,score,state FROM et_alias
+def alias_matches(db,text,names,previous=None):
+    rows=db.execute("""SELECT project,alias,norm,score,state,explicit_count,derived FROM et_alias
         WHERE owner=? AND score>0 AND state NOT IN ('denied','shared')""",(ALIAS_OWNER,)).fetchall()
     hits=[]
-    for project,alias,norm,score,state in rows:
-        if project in names and _alias_label_in_text(alias,text):
+    for project,alias,norm,score,state,explicit_count,derived in rows:
+        if project not in names or not _alias_label_in_text(alias,text):
+            continue
+        # Explicitly taught aliases may route from a cold session. Aliases
+        # derived only from another name are candidates and need the active
+        # project as independent context; one weak guess must not switch projects.
+        if explicit_count>=1 or (derived and previous==project):
             hits.append((project,alias,norm,score))
     projects=sorted({h[0] for h in hits})
     if len(projects)==1:
@@ -356,10 +386,20 @@ def alias_matches(db,text,names):
     return None,[]
 
 
-def denied_aliases_in_text(db,text,names):
-    rows=db.execute("""SELECT project,alias FROM et_alias
-        WHERE owner=? AND (score<=0 OR state='denied')""",(ALIAS_OWNER,)).fetchall()
-    return [alias for project,alias in rows if project in names and _alias_label_in_text(alias,text)]
+def denied_aliases_in_text(db,text,names,previous=None):
+    rows=db.execute("""SELECT project,alias,state,explicit_count,derived FROM et_alias
+        WHERE owner=?""",(ALIAS_OWNER,)).fetchall()
+    blocked=[]
+    for project,alias,state,explicit_count,derived in rows:
+        if project not in names or not _alias_label_in_text(alias,text):
+            continue
+        if state in ("denied","shared"):
+            blocked.append(alias)
+        elif explicit_count==0 and previous!=project:
+            # A derived-only candidate without the active project as context
+            # must not drive lexical similarity routing either.
+            blocked.append(alias)
+    return blocked
 
 
 def aliases_list(db):
@@ -372,8 +412,10 @@ def aliases_list(db):
             WHERE owner=? AND project=? AND norm=? GROUP BY kind""",(ALIAS_OWNER,project,norm)).fetchall()
         uses,last_used=db.execute("""SELECT COUNT(*),MAX(ts) FROM et_alias_usage
             WHERE project=? AND lower(alias)=?""",(project,norm)).fetchone()
+        confidence=("已暂停" if state=="denied" else "共享暂停" if state=="shared"
+                    else "高" if score>=3 else "中" if score==2 else "低" if score==1 else "无")
         out.append({"project":project,"alias":alias,"score":int(score),"state":state,
-                    "confidence":"高" if score>=3 else "中" if score==2 else "低" if score==1 else "无",
+                    "confidence":confidence,
                     "explicit_count":int(explicit_count),"derived":bool(derived),
                     "evidence":{r[0]:int(r[1]) for r in ev},
                     "uses":int(uses or 0),"last_used":int(last_used) if last_used else None,
@@ -472,7 +514,7 @@ def choose(db, text, previous, settings):
     matches=mentioned(names,text)
     if matches:
         return (matches[0],"match") if len(matches)==1 else ("","ambiguous")
-    alias_project,alias_hits=alias_matches(db,text,names)
+    alias_project,alias_hits=alias_matches(db,text,names,previous)
     if alias_project:
         return alias_project,"alias"
     if alias_hits:
@@ -499,7 +541,7 @@ def choose(db, text, previous, settings):
     resume=resumes(text)
     if ASIDE.search(text) and not resume and not re.search(r"项目|进度|决定|改成|改为|禁止|必须|接着|继续",text):
         return "","aside"
-    denied_hits=denied_aliases_in_text(db,text,names)
+    denied_hits=denied_aliases_in_text(db,text,names,previous)
     words=terms(text)
     for alias in denied_hits:
         words-=terms(alias)
@@ -635,7 +677,7 @@ def bridge(db, client, event):
         target=paused[2] or ""
         names=project_names(db)
         direct=mentioned(names,target)
-        alias_target,_=alias_matches(db,target,names)
+        alias_target,_=alias_matches(db,target,names,previous)
         if SWITCH.match(target) and ((len(direct)==1) or (not direct and alias_target)):
             # Don't save the abandoned project's name in the destination.
             text=target
@@ -647,7 +689,7 @@ def bridge(db, client, event):
         alias_learn(db,thread,digest(tid),text,now)
     p,reason=choose(db,text,previous,settings)
     if reason=="alias" and p:
-        _,used_aliases=alias_matches(db,text,project_names(db))
+        _,used_aliases=alias_matches(db,text,project_names(db),previous)
         if used_aliases:
             db.execute("""INSERT OR REPLACE INTO et_alias_usage
                 (thread,turn,owner,project,alias,ts) VALUES(?,?,?,?,?,?)""",

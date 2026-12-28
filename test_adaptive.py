@@ -64,6 +64,15 @@ class AdaptiveMemoryTests(unittest.TestCase):
         after = {k: (v["score"], v["explicit_count"]) for k, v in self.aliases().items()}
         self.assertEqual(before, after, "using an alias must not reinforce itself as evidence")
 
+        # A derived-only candidate must not switch projects from a cold session.
+        cold = self.send("小记忆那个项目怎么样", 1, sid="a2")
+        self.assertNotIn("自适应记忆", cold)
+        self.assertNotEqual(self.last_trace()["project"], "EverThread")
+        # A full, explicitly taught alias may still route from a cold session.
+        direct = self.send("小记忆插件那个项目怎么样", 1, sid="a3")
+        self.assertIn("自适应记忆", direct)
+        self.assertEqual(self.last_trace()["project"], "EverThread")
+
     def test_broad_alias_rejected_and_evidence_dedup_per_thread(self):
         et.run("create", project="EverThread")
         self.send("EverThread，就是插件。", 1, sid="b1")
@@ -93,6 +102,35 @@ class AdaptiveMemoryTests(unittest.TestCase):
         # A fresh explicit declaration is independent evidence and can recover from denial.
         self.send("EverThread，就那个小记忆插件。", 1, sid="c2")
         self.assertGreater(self.aliases()["小记忆插件"]["score"], 0)
+
+    def test_high_score_alias_denied_is_suspended_until_explicit_again(self):
+        project = "晨星剧场"
+        et.run("create", project=project)
+        et.run("save", project=project, body="决定：幕布用青色。")
+        for i in range(3):
+            self.send(f"{project}，就那个小记。", 1, sid=f"h{i}")
+        before = self.aliases()["小记"]
+        self.assertGreaterEqual(before["score"], 3)
+        self.assertEqual(before["state"], "trusted")
+        self.assertIn("幕布用青色", self.send("小记那个项目，咱们继续优化一下。", 2, sid="h0"))
+        self.send("不是这个项目", 3, sid="h0")
+        denied = self.aliases()["小记"]
+        self.assertEqual(denied["state"], "denied")
+        self.assertEqual(denied["confidence"], "已暂停")
+        self.assertGreater(denied["score"], 0, "high score must not bypass explicit denial")
+        out = self.send("小记那个项目，咱们继续优化一下。", 4, sid="h0")
+        self.assertNotIn("幕布用青色", out)
+        self.assertNotEqual(self.last_trace()["project"], project)
+        # Another correction while suspended keeps it suspended.
+        self.send("不是小记", 5, sid="h1")
+        self.assertEqual(self.aliases()["小记"]["state"], "denied")
+        # Explicit re-declaration in the same thread refreshes evidence order without inflating count.
+        count = denied["explicit_count"]
+        self.send(f"{project}，就那个小记。", 6, sid="h0")
+        restored = self.aliases()["小记"]
+        self.assertNotEqual(restored["state"], "denied")
+        self.assertEqual(restored["explicit_count"], count)
+        self.assertIn("幕布用青色", self.send("小记那个项目，咱们继续优化一下。", 7, sid="h0"))
 
     def test_shared_alias_is_ambiguous_until_deleted(self):
         for project in ("寒江相机", "晨星剧场"):
@@ -238,6 +276,48 @@ class AdaptiveMemoryTests(unittest.TestCase):
         self.assertFalse(any(l["target"] == reply["id"] for l in links))
         self.assertEqual(self.rows("SELECT kind FROM et_evidence WHERE note=?", reply["id"])[0]["kind"],
                          "assistant_speculation")
+        # Lifecycle: confirm makes it eligible; deny/mute/auto removes the link.
+        et.run("review", project=project, id=reply["id"], action="confirm")
+        active = self.rows("""SELECT target FROM et_link WHERE project=? AND relation='failure_solution'
+            AND status='active'""", project)
+        self.assertTrue(any(l["target"] == reply["id"] for l in active))
+        for action in ("deny", "mute"):
+            et.run("review", project=project, id=reply["id"], action="confirm")
+            et.run("review", project=project, id=reply["id"], action=action)
+            links = self.rows("SELECT target FROM et_link WHERE project=? AND relation='failure_solution'", project)
+            self.assertFalse(any(l["target"] == reply["id"] for l in links), action)
+        et.run("review", project=project, id=reply["id"], action="auto")
+        links = self.rows("SELECT target FROM et_link WHERE project=? AND relation='failure_solution'", project)
+        self.assertFalse(any(l["target"] == reply["id"] for l in links))
+        et.run("review", project=project, id=reply["id"], action="confirm")
+        snapshot = sorted(tuple(r) for r in self.rows("""SELECT project,source,target,relation,condition,status
+            FROM et_link WHERE project=? ORDER BY project,source,target,relation,condition""", project))
+        with contextlib.closing(sqlite3.connect(self.home/"memory.db")) as db:
+            ledger.sync_links(db, project)
+            db.commit()
+        rebuilt = sorted(tuple(r) for r in self.rows("""SELECT project,source,target,relation,condition,status
+            FROM et_link WHERE project=? ORDER BY project,source,target,relation,condition""", project))
+        self.assertEqual(snapshot, rebuilt)
+
+    def test_link_lifecycle_review_move_delete(self):
+        a, b = "关联甲", "关联乙"
+        et.run("create", project=a)
+        et.run("create", project=b)
+        et.run("save", project=a, body="导出失败：旧驱动 GPU 并发 E733 黑图。")
+        et.run("save", project=a, body="已修复：E733 改用 CPU 串行，复测通过。")
+        fix = [n for n in et.run("list")["notes"] if "CPU 串行" in n["body"] and n["project"] == a][0]
+        self.assertTrue(self.rows("SELECT 1 FROM et_link WHERE project=? AND target=?", a, fix["id"]))
+        et.run("review", project=a, id=fix["id"], action="mute")
+        self.assertFalse(self.rows("SELECT 1 FROM et_link WHERE project=? AND target=?", a, fix["id"]))
+        et.run("review", project=a, id=fix["id"], action="auto")
+        self.assertTrue(self.rows("SELECT 1 FROM et_link WHERE project=? AND target=?", a, fix["id"]))
+        et.run("move", project=b, id=fix["id"])
+        self.assertFalse(self.rows("SELECT 1 FROM et_link WHERE project=? AND target=?", a, fix["id"]))
+        self.assertFalse(self.rows("SELECT 1 FROM et_link WHERE project=? AND target=?", b, fix["id"]))
+        et.run("move", project=a, id=fix["id"])
+        self.assertTrue(self.rows("SELECT 1 FROM et_link WHERE project=? AND target=?", a, fix["id"]))
+        et.run("delete", project=a, id=fix["id"])
+        self.assertFalse(self.rows("SELECT 1 FROM et_link WHERE project=? AND target=?", a, fix["id"]))
 
     # ---- Phase 4 partial: reply guard vs coding replies ------------------
     def test_reply_guard_allows_code_and_placeholder_json_but_blocks_real_secret(self):
@@ -259,6 +339,19 @@ class AdaptiveMemoryTests(unittest.TestCase):
         self.assertEqual(self.last_trace()["outcome"], "skipped_reply_secret")
         self.send(f"{project} 接口示例：{{\"token\":\"example\"}}", 4, sid="p4")
         self.assertEqual(self.last_trace()["outcome"], "skipped_secret")
+        bad_replies = [
+            '{"token":"real-s3cr3t-9988"',
+            "{'password': 'hunter2-real'}",
+            '{"note":"ok"} ' * 30 + '{"token":"hidden-after-thirty"}',
+            ' '.join('{"token":"example"}' for _ in range(30)) + ' {"password":"final-real"}',
+        ]
+        for i, bad in enumerate(bad_replies):
+            with self.subTest(bad=bad[:30]):
+                self.assertTrue(privacy.sensitive_reply(bad))
+                self.send(f"{project} 现在怎么样", 10 + i, sid=f"pq{i}")
+                self.send("", 10 + i, sid=f"pq{i}", stop=True, reply=bad)
+                self.assertEqual(self.last_trace()["outcome"], "skipped_reply_secret")
+        self.assertFalse(privacy.sensitive_reply("示例代码：password = get_password(); token = os.environ['TOKEN']"))
 
     # ---- Migration --------------------------------------------------------
     def test_upgrade_from_064_schema_backfills_evidence(self):

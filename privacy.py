@@ -105,24 +105,61 @@ def _pairs(pairs):
 
 _DECODER = json.JSONDecoder(object_pairs_hook=_pairs)
 _REPLY_PLACEHOLDERS = frozenset({
-    "example", "sample", "demo", "dummy", "mock", "fake", "placeholder",
-    "test", "testing", "null", "none", "empty", "default", "string", "value",
-    "your_token", "your_key", "your-token", "your-key", "xxx", "***", "...",
-    "示例", "样例", "演示", "占位", "测试", "例子",
+    "empty", "null", "none", "missing", "required", "invalid", "expired",
+    "wrong", "correct", "optional", "hidden", "masked", "shown", "visible",
+    "undefined", "true", "false", "set", "unset", "changed", "updated",
+    "reset", "forgotten", "here", "this", "that", "there", "not", "your",
+    "my", "any", "all", "every", "some", "more", "less", "long", "short",
+    "strong", "weak", "valid", "enabled", "disabled", "str", "int", "float",
+    "bool", "bytes", "string", "number", "boolean", "object", "array", "dict",
+    "list", "void", "unknown", "never", "minimum", "maximum", "min", "max",
+    "type", "types", "value", "values", "field", "fields", "param", "params",
+    "variable", "function", "method", "class", "interface", "request",
+    "response", "hash", "hashed", "encrypt", "encrypted", "decrypt",
+    "decrypted", "salted", "plaintext", "plain", "blank", "default",
+    "placeholder", "example", "sample", "dummy", "mock", "fake", "old", "new",
+    "revoked", "rotated", "refreshed", "issued", "leaked", "exposed",
+    "hardcoded", "readonly", "nullable", "stored", "saved", "sent", "received",
+    "needed", "used", "matched", "mismatch", "denied", "failed", "error",
+    "jwt", "oauth", "bearer", "cookie", "header", "session", "bcrypt",
+    "argon2", "pbkdf2", "scrypt", "sha", "md5", "aes", "rsa", "hmac", "uuid",
+    "hex", "base64", "ocr", "svg", "png", "jpg", "gif", "regex", "refresh",
+    "rotate", "env", "config", "cfg", "auto", "manual", "local", "remote",
+    "authentication", "authorization", "scheme", "flow", "mechanism",
+    "credential", "credentials", "standard", "approach", "pattern", "support",
+    "supported", "documentation", "docs", "spec", "specification", "rfc",
+    "mode", "test", "testing", "example", "demo", "your_token", "your_key",
+    "your-token", "your-key", "xxx", "***", "...", "示例", "样例", "演示",
+    "占位", "测试", "例子", "样本", "仅作演示", "仅作演示的样本",
 })
+_REPLY_KEYWORDS = (
+    r"(?:password|passwd|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?token|"
+    r"refresh[ _-]?token|secret[ _-]?key|client[ _-]?secret|npm[ _-]?token|"
+    r"authorization|bearer|otp|密码|口令|私钥|验证码|密钥|秘钥|令牌)"
+)
+_REPLY_KV = re.compile(
+    r"(?is)(?<![A-Za-z0-9])(?:[\"'“”‘’])?(?P<key>" + _REPLY_KEYWORDS + r")"
+    r"(?:[\"'“”‘’])?\s*(?::|=|：)\s*"
+    r"(?P<val>\"[^\"\n]{0,300}\"?|'[^'\n]{0,300}'?|“[^”\n]{0,300}”?|[^\s,，;；}\]]{0,300})"
+)
 
 
-def _reply_value_looks_sensitive(value):
+def _reply_value_looks_sensitive(value, quoted=False):
     if value is None or value == "":
         return False
     if not isinstance(value, str):
         return True
-    s = value.strip()
+    s = value.strip().strip("\"'“”‘’").strip()
     if not s:
         return False
     if s.casefold() in _REPLY_PLACEHOLDERS:
         return False
     if re.fullmatch(r"(?:<[^>]{1,32}>|\$\{[^}]{1,32}\}|\{[^}]{1,32}\}|x{2,}|\*{3,}|\.{3})", s):
+        return False
+    # Ordinary code references/calls and quoted placeholder strings are not secrets.
+    if re.match(r"^(?:os|sys|self|this|process|env|config|settings|request|ctx|window|document)\.", s, re.I):
+        return False
+    if not quoted and re.fullmatch(r"[A-Za-z_$][\w.$]*(?:\([^)]*\))?", s) and "(" in s:
         return False
     return True
 
@@ -211,11 +248,11 @@ def sensitive(text):
 
 
 def sensitive_reply(text):
-    """Guard for assistant replies: real credentials yes, normal code/example JSON no.
+    """Guard for assistant replies: real credentials yes, normal code/examples no.
 
-    Free-form braces and placeholder JSON examples are common in coding replies,
-    so they don't trigger the structural guard on their own. Strong token
-    patterns, real-looking JSON credential values and Chinese assignments still do.
+    A single generic key/value scanner covers valid JSON, malformed/truncated
+    JSON and quoted Python dicts without a fragment-count escape hatch. It only
+    runs for replies; user prompts keep the stricter structured guard.
     """
     if not text:
         return False
@@ -224,17 +261,12 @@ def sensitive_reply(text):
         return True
     if SECRET.search(text) or (clean != text and SECRET.search(clean)):
         return True
-    start = clean.find("{")
-    for _ in range(24):
-        if start < 0:
-            break
-        try:
-            _, end = _REPLY_DECODER.raw_decode(clean, start)
-        except _PrivateValue:
-            return True
-        except (RecursionError, ValueError):
-            end = start + 1
-        start = clean.find("{", end)
+    for source in (text, clean) if clean != text else (clean,):
+        for match in _REPLY_KV.finditer(source):
+            val = match.group("val")
+            quoted = val[:1] in "\"'“"
+            if _reply_value_looks_sensitive(val, quoted=quoted):
+                return True
     return bool(_literal(clean))
 
 
