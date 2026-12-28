@@ -88,7 +88,7 @@ dialog .error{color:#aa3922}
 <button id="add">＋ 新建会话</button>
 <div class="brand"><svg viewBox="0 0 48 30" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M24 15C15-2 3 3 3 15s12 17 21 0S45-1 45 15s-12 14-18 5"/></svg>EverThread</div>
 <nav id="common"></nav><small class="caption">我的会话</small><nav id="spaces"></nav>
-<div class="base">●　记忆存本机　 ·　 v0.4 预览</div>
+<div class="base">●　记忆存本机　 ·　 v0.5</div>
 </aside>
 <main>
 <header class="top"><button id="auto" disabled>自动记忆</button><button id="copy" class="ghost">复制原文</button></header>
@@ -111,7 +111,7 @@ dialog .error{color:#aa3922}
 <footer><select id="dest" aria-label="保存位置"></select><button class="go" id="save">保存记忆</button></footer>
 </section>
 <input type="search" id="search" placeholder="搜索记忆原文…" aria-label="搜索记忆原文">
-<div id="feed"></div>
+<select id="kind" aria-label="按记忆类型筛选" style="margin-bottom:14px"><option value="">全部类型</option></select><div id="feed"></div>
 </div>
 <div id="side" hidden>
 <section class="panel">
@@ -139,6 +139,7 @@ dialog .error{color:#aa3922}
 <label><input type="checkbox" data-key="write">记下新对话</label>
 <label><input type="checkbox" data-key="create">遇到新项目时自动建会话</label>
 <label><input type="checkbox" data-key="adaptive">简单问题少带一些资料</label>
+<label><input type="checkbox" data-key="lessons">带上过去失败的原因和后来的做法</label>
 <label><input type="checkbox" data-key="check">提醒助手先验证，再做复杂改动</label>
 <p class="hint">修改立即保存，适用于两个助手。关闭自动记录后，不再新建会话。关闭读取后，不会带入历史或发送验证提醒。</p>
 </details>
@@ -210,6 +211,7 @@ function options(s, v, auto=false) {
 function personal(k) {return k && !data.system.includes(k)}
 function switchTo(k) {
   drafts.set(current,$('#draft').value)
+  $('#kind').value=''
   current = k
   $('#draft').value = drafts.get(k) || ''
   $('#search').value = ''
@@ -226,6 +228,7 @@ async function refresh(reset=false) {
   const next = await api('list')
   if (id!==generation) return
   data = next
+  if($('#kind').options.length===1)for(const k of data.groups)$('#kind').add(new Option(k,k))
   showAuto(data.auto)
   $('#spaces').replaceChildren()
   $('#common').replaceChildren()
@@ -259,7 +262,7 @@ async function refresh(reset=false) {
 function render() {
   const f = $('#feed')
   f.replaceChildren()
-  visible = data.notes.filter(x=>(!current||x.project===current)&&x.body.toLowerCase().includes($('#search').value.toLowerCase()))
+  visible = data.notes.filter(x=>(!$('#kind').value||x.kind===$('#kind').value)&&(!current||x.project===current)&&x.body.toLowerCase().includes($('#search').value.toLowerCase()))
   $('#total').textContent = visible.length+' 条记忆'
   if (!visible.length) {
     const empty = el('div',$('#search').value?'没有匹配的记忆':'还没有记忆，试着保存第一段对话吧。')
@@ -268,7 +271,7 @@ function render() {
   }
   for (const x of visible) {
     const a=el('article',''),h=el('header',''),bar=el('footer',''),s=el('select',''),del=el('button','删除')
-    h.append(el('em',x.project),el('time','#'+x.id+'　'+x.stamp))
+    h.append(el('em',x.project),el('small',x.kind),el('time','#'+x.id+'　'+x.stamp))
     options(s,x.project)
     s.title='移动到其他会话'
     s.onchange=async()=>{await api('move',{id:x.id,project:s.value});refresh()}
@@ -351,6 +354,7 @@ async function preview() {
   const d=await api('context',{project:current,focus:$('#focus').value})
   if(id!==previewID)return
   $('#count').textContent='原文 '+d.original+' 字 → 含设定 '+d.chars+' 字 · 选取 '+d.used+' / '+d.total+' 条'
+  if(d.missing)$('#count').textContent+=' · '+d.missing+' 句重点未完整带上，请增加字数'
   $('#output').textContent=d.text
   $('#packCopy').disabled=false
 }
@@ -367,6 +371,7 @@ $('#packCopy').onclick=async()=>{
   $('#package').close()
   tell('上下文已复制，可粘贴给 Agent')
 }
+$('#kind').onchange=render
 let paused=false
 function showAuto(info){
   paused=info.paused
@@ -374,7 +379,7 @@ function showAuto(info){
   for(const input of document.querySelectorAll('#controls input')){
     const key=input.dataset.key
     input.checked=opts[key]
-    input.disabled=paused || (key==='create'&&!opts.write) || (['check','adaptive'].includes(key)&&!opts.recall)
+    input.disabled=paused || (key==='create'&&!opts.write) || (['check','adaptive','lessons'].includes(key)&&!opts.recall)
     input.onchange=async()=>{
       const controls=document.querySelectorAll('#controls input')
       controls.forEach(c=>c.disabled=true)

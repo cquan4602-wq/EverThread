@@ -24,7 +24,7 @@ def encoded(obj):
 
 def change(action,home,codex,desktop):
     home=Path(home).absolute()
-    target=home/"connector-0.4"
+    target=home/"connector-0.5"
     plugin=target/"dsh"
     link=desktop/"node_modules"/PLUGIN
     hooks=codex/"hooks.json"
@@ -116,8 +116,8 @@ def change(action,home,codex,desktop):
               codex=str(hooks.absolute()),dsh=str(manifest.absolute()))
     if target.exists() and not (target/".everthread").exists():
         raise ValueError("安装目录已被占用。")
-    write(target/".everthread",b"EverThread 0.4")
-    for filename in ("bridge.py","context_engine.py","everthread.py","index.html","connect.py",
+    write(target/".everthread",b"EverThread 0.5")
+    for filename in ("bridge.py","memory.py","context_engine.py","everthread.py","index.html","connect.py",
                      "dsh/package.json","dsh/index.js","dsh/cordis.patch.yml"):
         write(target/filename,(SOURCE/filename).read_bytes())
     write(plugin/"local.json",encoded(dict(home=str(home),python=sys.executable,script=script)))

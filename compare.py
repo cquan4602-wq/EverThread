@@ -24,7 +24,7 @@ def measure(light):
     for i in range(31):
         start=time.perf_counter()
         result=app.run("bridge",client="Codex",event={
-            "hook_event_name":"UserPromptSubmit","session_id":"demo",
+            "hook_event_name":"UserPromptSubmit","session_id":f"demo-{light}-{i}",
             "turn_id":i, "prompt":"桌宠的走路动画用几帧？"})
         times.append(1000*(time.perf_counter()-start))
     assert all(s in result for s in ("四帧","禁止上传","浅绿色","例子","第44张"))

@@ -1,6 +1,6 @@
 import json, os, re, sys, sqlite3, webbrowser, secrets
 from pathlib import Path
-import bridge
+import bridge, memory
 from context_engine import DEFAULT, STYLES, SYSTEM_SPACES, compact, validate, header
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -19,15 +19,13 @@ def run(op="list", **d):
             CREATE TABLE IF NOT EXISTS profiles(project TEXT PRIMARY KEY, settings TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS pins(note INTEGER PRIMARY KEY);
             INSERT OR IGNORE INTO projects VALUES('待整理',''),('全局偏好','');
-            """)
+            """ + memory.SCHEMA)
             db.execute("BEGIN IMMEDIATE")
             if op=="pick":
                 selected=bridge.pick(db,d["code"],d["number"])
                 row=db.execute("SELECT settings FROM profiles WHERE project=?",(selected,)).fetchone()
                 settings=validate(json.loads(row[0]) if row else {})
-                notes=db.execute("""SELECT n.id,n.body,pins.note IS NOT NULL AS pinned FROM notes n
-                    LEFT JOIN pins ON pins.note=n.id WHERE n.project=?
-                    ORDER BY pinned DESC,n.id DESC LIMIT 120""",(selected,)).fetchall()
+                notes=memory.recall(db,selected,reuse=bridge.read_options(db)["lessons"])
                 return compact(selected,settings,notes)["text"]
             if op=="bridge":
                 return bridge.bridge(db,d["client"],d["event"])
@@ -40,9 +38,11 @@ def run(op="list", **d):
                     if not values.get("write",True) or not values.get("recall",True):
                         db.execute("DELETE FROM et_choice")
                         db.execute("DELETE FROM et_turn")
+                        db.execute("DELETE FROM et_sent")
                         db.execute("DELETE FROM et_active")
                 if "paused" in d:
                     db.execute("INSERT OR REPLACE INTO et_options VALUES('pause',?)",(int(bool(d["paused"])),))
+                    db.execute("DELETE FROM et_sent")
                     db.execute("DELETE FROM et_active")
                     db.execute("DELETE FROM et_turn")
                     db.execute("DELETE FROM et_choice")
@@ -71,9 +71,7 @@ def run(op="list", **d):
                     return profile
                 if d.get("budget") is not None:
                     profile = validate({**profile, "budget":d["budget"]})
-                notes = db.execute("""SELECT n.id,n.body,pins.note IS NOT NULL AS pinned
-                    FROM notes n LEFT JOIN pins ON pins.note=n.id
-                    WHERE n.project=? ORDER BY n.id DESC""", (p,)).fetchall()
+                notes=memory.recall(db,p,d.get("focus",""),bridge.read_options(db)["lessons"])
                 return compact(p, profile, notes, d.get("focus", ""))
             elif op == "pin":
                 if not db.execute("SELECT 1 FROM notes WHERE id=? AND project=?", (d["id"],p)).fetchone():
@@ -102,10 +100,11 @@ def run(op="list", **d):
                 db.execute("DELETE FROM pins WHERE note=?", (d["id"],))
                 db.execute("DELETE FROM notes WHERE id=?",(d["id"],))
             elif op=="list":
-                return dict(auto=bridge.status(db),projects=projects, styles=STYLES, defaults=DEFAULT,
+                memory.index_notes(db)
+                return dict(groups=memory.GROUPS,auto=bridge.status(db),projects=projects, styles=STYLES, defaults=DEFAULT,
                             system=SYSTEM_SPACES, notes=[dict(x) for x in db.execute(
-                            """SELECT notes.*, pins.note IS NOT NULL AS pinned FROM notes
-                            LEFT JOIN pins ON notes.id=pins.note ORDER BY id DESC""")])
+                            """SELECT notes.*, l.kind, pins.note IS NOT NULL AS pinned FROM notes
+                            JOIN et_labels l ON l.note=notes.id LEFT JOIN pins ON notes.id=pins.note ORDER BY id DESC""")])
             else:
                 raise ValueError("未知操作")
             return {"project":p}

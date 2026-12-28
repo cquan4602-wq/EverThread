@@ -114,3 +114,44 @@ class Test(unittest.TestCase):
         self.assertIn("阿明",out)
         self.assertIn("例子",out)
         self.assertEqual(out,et.run("context",project="网站")["text"])
+
+    def test_pair_and_resolution(self):
+        from memory import classify
+        self.assertEqual(classify("尚未验证能否解决失败"),"待验证")
+        self.assertEqual(classify("未解决：E901 还是不行"),"失败经验")
+        for msg in ("图片导入失败：E732 使用旧解码器时异常","有效方案：E732 改用新解码器复测通过"):
+            et.run("save",project="宠物",body=msg)
+        et.run("save",project="网站",body="已解决：E732 使用网站方案")
+        text=et.run("context",project="宠物",focus="图片")["text"]
+        self.assertIn("历史原因",text)
+        self.assertIn("新解码器",text)
+        self.assertNotIn("网站方案",text)
+        self.assertNotIn("勿原样重试",text)
+        self.assertNotIn("E732",et.run("context",project="宠物",focus="别的主题")["text"])
+        et.run("delete",id=2)
+        self.assertIn("勿原样重试",et.run("context",project="宠物",focus="图片")["text"])
+        et.run("auto",settings={"lessons":False})
+        self.assertNotIn("E732",et.run("context",project="宠物",focus="图片")["text"])
+
+    def test_long_dialogue(self):
+        from long_test import seed,ask,score,PROJECT
+        seed()
+        et.run("auto",settings={"write":False})
+        text=ask()
+        self.assertFalse(score(text))
+        self.assertNotIn("E409",text)
+        self.assertNotIn("假办法",text)
+        et.run("profile",project=PROJECT,settings={"budget":256})
+        tight=ask(2)
+        self.assertFalse(score(tight))
+        self.assertNotIn("：的照片",tight)
+        for i in range(16):
+            et.run("save",project=PROJECT,body=f"约束：不得修改第{i}个存档。")
+        self.assertIn("未装下",ask(3))
+
+    def test_move_and_index(self):
+        et.run("save",project="宠物",body="待验证：能耗")
+        self.assertEqual(et.run()["notes"][0]["kind"],"待验证")
+        et.run("move",id=1,project="网站")
+        self.assertNotIn("能耗",et.run("context",project="宠物")["text"])
+        self.assertIn("能耗",et.run("context",project="网站")["text"])

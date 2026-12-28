@@ -171,3 +171,13 @@ class Automatic(unittest.TestCase):
         et.run("auto",settings={"recall":False})
         with self.assertRaises(ValueError):
             et.run("pick",code=code,number=1)
+
+    def test_deduplicate_and_refresh(self):
+        self.assertIn("四帧",self.send("桌宠配色",1))
+        self.assertEqual("",self.send("桌宠配色",2))
+        et.run("save",project="桌面宠物",body="禁止联网。")
+        self.assertIn("禁止联网",self.send("桌宠配色",3))
+        self.assertIn("禁止联网",self.send("桌宠，回顾一下",4))
+        self.assertIn("禁止联网",self.send("桌宠配色",5,session="B"))
+        self.assertIn("发布网站",self.send("个人网站",6))
+        self.assertIn("禁止联网",self.send("桌宠配色",7))
