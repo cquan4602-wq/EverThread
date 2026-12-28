@@ -9,11 +9,12 @@ async function ask(payload) {
   const cfg = JSON.parse(readFileSync(new URL('./local.json', import.meta.url),'utf8'))
   return new Promise(resolve => {
     const child = execFile(cfg.python, ['-E','-s',cfg.script,'dsh'], {
-      timeout:2500, windowsHide:true, maxBuffer:512000,
+      timeout:4500, windowsHide:true, maxBuffer:512000,
       env:{...process.env,EVERTHREAD_HOME:cfg.home}
     }, (err,out)=>{
-      try { resolve(err?'':JSON.parse(out).hookSpecificOutput?.additionalContext || '') }
-      catch { resolve('') }
+      if(err){ resolve({ok:false,context:''}); return }
+      try { resolve({ok:true,context:JSON.parse(out).hookSpecificOutput?.additionalContext || ''}) }
+      catch { resolve({ok:false,context:''}) }
     })
     child.stdin.on('error',()=>{})
     child.stdin.end(JSON.stringify(payload))
@@ -31,19 +32,31 @@ export function apply(ctx) {
     const session=agent.session
     try {
       const user=messages.filter(m=>m.source?.kind==='user')
-      if(user.length && session?.id){
-        const key=String(turn)+':'+user.at(-1).id
+      const lastUser=user.at(-1)
+      if(lastUser && lastUser.id!=null && turn!=null && session?.id){
+        const key=String(turn)+':'+lastUser.id
         const previous=states.get(session)
         // One turn can have several steps (model -> tool -> model ...).
         // The bridge only answers the first step, so keep that packet for
         // every remaining step of the same turn. A new user message or a new
-        // turn has a different key and starts with a fresh state.
-        const state=previous?.key===key ? previous : {turn,context:'',answer:'',key,fetched:false}
+        // turn has a different key and starts with a fresh state. Concurrent
+        // pre-step calls for the same key share one in-flight request.
+        const state=previous?.key===key ? previous : {turn,context:'',answer:'',key,fetched:false,pending:null}
         states.set(session,state)
         if(!state.fetched){
-          state.context=await ask({session_id:session.id,turn_id:state.key,
-            hook_event_name:'UserPromptSubmit',prompt:user.map(textOf).join('\n')})
-          state.fetched=true
+          if(!state.pending){
+            state.pending=ask({session_id:session.id,turn_id:state.key,
+              hook_event_name:'UserPromptSubmit',prompt:textOf(lastUser)}).then(res=>{
+              state.pending=null
+              if(res.ok){
+                state.context=res.context
+                state.fetched=true
+              } else {
+                state.context=''
+              }
+            })
+          }
+          await state.pending
         }
       }
     } catch { states.delete(session) }

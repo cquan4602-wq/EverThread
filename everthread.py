@@ -5,9 +5,10 @@ from context_engine import DEFAULT, STYLES, SYSTEM_SPACES, compact, validate, he
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HOME = Path(os.getenv("EVERTHREAD_HOME") or Path.home()/".everthread")
+DB_TIMEOUT = 10
 
 
-def connect_db():
+def connect_db(timeout=None):
     """Open memory.db with settings that tolerate concurrent hook processes.
 
     WAL lets a hook write while the panel (or another hook) is reading. WAL is
@@ -15,17 +16,25 @@ def connect_db():
     without touching any rows. busy_timeout gives a concurrent writer time to
     finish instead of failing immediately with "database is locked".
     """
+    wait = DB_TIMEOUT if timeout is None else timeout
     HOME.mkdir(exist_ok=True, parents=True)
-    db = sqlite3.connect(HOME/"memory.db", timeout=10)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA busy_timeout=10000")
+    db = sqlite3.connect(HOME/"memory.db", timeout=wait)
     try:
-        db.execute("PRAGMA journal_mode=WAL")
-    except sqlite3.OperationalError:
-        # 升级时若旧进程恰好占着锁，先沿用当前模式；下次连接会再尝试切 WAL。
-        pass
-    db.execute("PRAGMA synchronous=NORMAL")
-    return db
+        db.row_factory = sqlite3.Row
+        db.execute(f"PRAGMA busy_timeout={int(wait * 1000)}")
+        try:
+            row = db.execute("PRAGMA journal_mode=WAL").fetchone()
+            mode = (row[0] if row else "").lower()
+        except sqlite3.OperationalError:
+            # 升级时若旧进程恰好占着锁，先沿用当前模式；下次连接会再尝试切 WAL。
+            # 未确认处于 WAL 时保持默认的 synchronous=FULL，避免回滚模式下掉电损库。
+            mode = ""
+        if mode == "wal":
+            db.execute("PRAGMA synchronous=NORMAL")
+        return db
+    except Exception:
+        db.close()
+        raise
 
 
 def run(op="list", **d):

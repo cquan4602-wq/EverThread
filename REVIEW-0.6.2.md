@@ -1,7 +1,7 @@
 # EverThread 0.6.2 审查修复记录（待交叉审查，未发布）
 
 - 分支：`fix/0.6.2-memory-privacy-stability`（从 `main` 的 `db8cc71` 切出）
-- 提交：`Fix multi-step memory handoff, refine privacy filter, harden SQLite`（以 `git log -1` 为准）
+- 提交：见 `git log --oneline main..HEAD`（本分支上的本地提交；第一节至第六节记录第一批改动，**后续补强与最终数字以第七、八节为准**）
 - 状态：仅本地分支提交；**未合并 main、未推送 GitHub、未重装/替换 `~/.everthread/connector-0.6`，未改动真实 `~/.everthread/memory.db`**
 - 目标：不引入依赖、不大规模重构，只处理四件事——多步工具调用记忆丢失、独立评测集、隐私过滤误伤、SQLite 并发稳定性。
 
@@ -79,7 +79,7 @@
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| unittest | `python -X utf8 -m unittest -q` | **57 项全部通过**（原 47 + 插件 1 + 隐私 4 + 存储 4 + ledger 1） |
+| unittest | `python -X utf8 -m unittest -q` | **59 项全部通过**（原 47 + 插件 1 + 隐私 4 + 存储 5 + ledger 2；第一批时为 57 项） |
 | 独立评测 | `python -X utf8 independent_eval.py` | 54/56，通过项如上；退出码 1（有 2 条已知漏判） |
 | 原有审计 | `python -X utf8 audit_memory.py` | 15/15 |
 | 闲聊回放 | `python -X utf8 casual_test.py` | Codex 19/19；DeepSeek Harness 19/19 |
@@ -119,3 +119,66 @@ node test_dsh_plugin.mjs <一个空目录> <python 可执行文件>
 ```
 
 所有脚本只使用临时/隔离的 `EVERTHREAD_HOME`；不要对真实 `~/.everthread` 运行诊断脚本。
+
+## 七、后续补强（针对完整测试失败与交叉复核，未提交前的工作区改动）
+
+第一批提交（`51e9263`）之后，对插件并发、历史污染、超时、WAL 回退、助手改口判定和隐私边界继续收紧；改动仍在同一工作区/同一分支，最终测试数为 59。
+
+### 1. `dsh/index.js`：并发重入、历史污染、失败锁死、超时
+
+- **并发 pre-step**：`state.pending` 让同一 key 的并发调用共用同一个 in-flight `ask`，不再双发后被 bridge 去重返回的空串覆盖上下文。
+- **失败不锁死**：`ask()` 返回 `{ok, context}`；只有 `ok: true` 才置 `fetched = true`。超时/崩溃等失败只清空 `context`，保留重试机会。
+- **只传最新用户消息**：payload 的 `prompt` 改为 `textOf(lastUser)`；要求 `lastUser.id != null && turn != null`。旧的“这次别记”或累计超过 8000 字的历史不再让后续轮次永远跳过/不保存。
+- **超时**：`execFile` 超时从 2500ms 提到 4500ms，高于 bridge 内的数据库等待上限 3s。
+- 新增检查（`test_dsh_plugin.mjs`，全部通过）：`concurrent_keeps_memory`、`history_not_poisoned`、`steer_drops_old_project`；Stop 回复由固定 `setTimeout(1500)` 改为最长 6s 轮询，减少慢机抖动。
+
+### 2. `everthread.py` + `bridge.py`：超时与 WAL 回退
+
+- 新增 `DB_TIMEOUT = 10` 与 `connect_db(timeout=None)`；`busy_timeout = int(wait * 1000)`。
+- `bridge.main()` 内把 `everthread.DB_TIMEOUT` 设为 **3** 秒，低于 Codex hook 的 4s 和 DSH 的 4.5s，避免钩子等待超过外层超时而被杀。
+- `PRAGMA journal_mode=WAL` 的返回值现在显式检查：只有确认为 `wal` 才执行 `PRAGMA synchronous=NORMAL`；若被锁或未切成功（旧库仍是 `delete`）保持默认 `synchronous=FULL`。任何异常都会关闭连接再抛出。
+- 对应回归：`test_storage.test_locked_legacy_db_keeps_safe_synchronous_mode`（锁定旧库时 `synchronous=2`、模式 `delete`），以及原有 `test_reader_does_not_block_writer` 改用 `threading.Event` 确认写入完成时读事务仍未释放（WAL 不阻塞）。
+
+### 3. `ledger.py`：助手改口判定收窄并补新句式
+
+- 旧条件 `REVISION.search(s) and any(FIELDS …)` 过宽，会误杀“连接池不再复用……数据库句柄”“端口冲突，改为自动检测空闲端口”等工程说明。
+- 新 `AGENT_CHANGE`：只拦截“字段词（含 `配色`）紧邻（中间无标点）修改动词（改成/改为/改用/换成/设为/设成/设置为/调整为/调成/定为/切换为等，可带少量修饰和 `从旧值`）”，或“字段词 + 现在是/目前是/当前是/已经是/已是 + …… + 生效/更新/应用/启用”。
+- `【助手未核】` 前缀条件补充 `已生效|已切换|已更新`。
+- 回归 `test_agent_change_variants_blocked_without_dropping_engineering_notes`：4 条漏放句式（`主题色已设为大红，生效了。`、`主题色现在是大红色，已生效。`、`我把主题色设成了大红，已经生效。`、`配色改成大红，已经生效。`）被拦截；6 条工程回复（备份、只读账号、数据库句柄、端口冲突改为自动检测、缺少索引、异步加载）保留且带 `【助手未核】`。
+
+### 4. `bridge.py`：隐私边界进一步收紧
+
+- **OPTOUT**：
+  - `不要记录`、`不记录` 排除后 8 字内出现“日志/耗时/指标/流水/审计/明文”的设计说明；
+  - `不要记` 拆为 `不要记(?!录)` 并同样排除日志类语境（修复 `不要记录` 的回溯误伤）；
+  - `别记` 增加左边界排除 `特别记录/分别记录/识别记录/类别记录` 等常见词，并排除后 8 字内的日志类语境（`别记日志` 属于正常设计要求，不再整轮跳过）；
+  - 保留 `这次别记`、`别记录这段对话`、`不要记我的密码`、`不记录这次对话`、`不保存这个会话` 等明确 opt-out。
+- **SECRET**：
+  - `_CRED_VALUE` 支持括号内含值的凭据样字符串（`My(Pass)1`），仍排除 `getpass()`、`os.getenv("...")`、`request.form[...]`、`password: str` 等代码/类型表达式；
+  - `_NOT_PLAIN_WORD` 改为前瞻边界，补大量状态/类型/加密/认证词（`authentication`、`hashed`、`encrypted`、`jwt`、`bcrypt`、`sha-256`、`unknown` 等），并覆盖句号等常见句末标点（`token is expired.`、`password: required.` 不再误判）；
+  - `_OPEN_QUOTE` 支持中文弯引号与反引号（`密码：“Hunter2Pass!”`、``password=`Hunter2Pass!` ``）；
+  - 中文关键词补 `秘钥|令牌`，并同样排除普通词（`秘钥是 Abc123xyz` 仍拦截，`秘钥 AES 加密方案` 不拦）；
+  - 英文关键词加左边界，补 `npm_token`；凭据前缀补 `glpat-`、`hf_`、`AIza…`；
+  - 支持 `Bearer: <值>` 与 `Authorization: Bearer/Basic …`，并排除 `Bearer authentication` 等正常英文搭配；
+  - 新增数据库 URI 口令识别（postgres/mysql/mariadb/mongodb/redis/rediss/amqp/amqps/mssql/oracle），显式放行 `password`、`pass`、`pwd`、`secret`、`<...>`、`${...}`、`...`、`xxx+`、`***` 等占位符写法（`postgres://user:password@localhost/db 示例文档` 不拦，`postgres://admin:S3cr3tPass@localhost:5432/app` 拦截）。
+- 回归：`test_privacy.py` 扩展到允许 42 条、应拦截 31 条正常/异常句式（含 `password: My(Pass)1`、弯引号、反引号、`Bearer:`、数据库 URI、`AIza/glpat-/hf_/npm_token`、`秘钥/令牌`、`别记日志`、`特别记录`、`分别记录`、`Bearer authentication`、`token is expired.`、`不要记我的密码` 等），全部通过。
+- 额外探针（`.tmp-review/privacy_probe2.py`，不随仓库提交）：20 条正常句式全部放行；11 条凭据样例全部拦截（数据库占位 URI 按设计放行，在正常句式一侧验证）。
+
+### 5. 后续补强的最终实测（本次由主审查重新执行）
+
+- `python -X utf8 -m unittest -q`：**Ran 59 tests，OK**（沙箱包装绕过 tempfile 权限问题；退出码 0）。
+- `node test_dsh_plugin.mjs <tmp> <python>`：退出码 0；
+  `{"step1_has_memory":true,"step2_has_memory":true,"stop_saved_reply":true,"turn2_has_new_memory":true,"concurrent_keeps_memory":true,"history_not_poisoned":true,"steer_drops_old_project":true,"lengths":{"step1":242,"step2":242,"turn2":306,"concurrent":306,"history":318,"steer1":333,"steer2":50}}`
+- `python -X utf8 independent_eval.py`：56 例仍为 **54/56**（路由 18/20，2 条漏判仍是 route-07/route-11；记忆投影 14/14；隐私 22/22；误判 0）。用例快照未改动。
+- `audit_memory.py` 15/15；`casual_test.py` Codex 19/19、DeepSeek Harness 19/19；`long_test.py` 256/400/800/1200 四档 `[]`（398/494/494/494 字符）；`compare.py` adaptive 1336→416 字符、6/6。
+- 额外隐私探针：20 条正常句式全部放行，11 条应拦截凭据全部拦截（数据库占位 URI 按设计放行）。
+
+## 八、最终剩余风险（以本节为准）
+
+1. **路由漏判未修**：route-07 `网站首页……` 简称、route-11 `吃完饭了，咱们接着做吧` 回来说法；独立评测 56 例是审查者新写但非盲测，规模小。
+2. **隐私仍是启发式**：不拦无括号的变量赋值（`password = form_data`）、纯中文口语秘密（`密码是我的生日19980102` 若不是 ASCII 值；注意现规则对 ASCII 值会拦）、未收录的 token 前缀（如自定义格式、部分云厂商 key）、部分英文正常搭配（如 `Bearer <8位以上的纯字母非词典词>` 仍可能拦）；“不要记录用户输入/不要把密码写日志”等设计句式和明确 opt-out 的边界本质上有歧义，无法两全；含疑似凭据的提示词仍整轮不召回；助手回复只用 SECRET 过滤。数据库 URI 只覆盖常见 scheme，占位符列表外仍可能误拦。
+3. **助手改口拦截仍是启发式**：字段词和修改动词之间若有标点/插入语可能漏；不含字段词但语义上改口的句子依赖原 `【助手未核】` 条件；被拦截的助手声明整条不进入记忆包（只剩回执），可能丢失工程上下文。
+4. **DSH 插件**：并发/历史/steering 都是用假 ctx 驱动真实插件与真实 bridge 的测试；**未在真实 DSH 桌面端进行带工具调用的多步模型实聊**；`ask` 超时 4500ms 与 `bridge` 数据库等待 3s 是最坏值估算，实际慢机可能需要再调；同一 key 的失败重试若 bridge 已记录 turn 但返回失败，重试可能拿到空串（fail-open，不丢已有数据但该轮不再取包）。
+5. **数据库**：`connect_db` 的超时 10s / 钩子 3s 是经验值；`run()` 的 list/context/recall 仍用 `BEGIN IMMEDIATE`，面板刷新和钩子仍会串行等待（钩子最多等 3s）；WAL 在非本地文件系统/只读库/首次切换被锁时会回退旧模式并保持 `synchronous=FULL`（这是有意的保守行为），但回退模式下仍可能被读事务阻塞；`synchronous=NORMAL` 在 WAL 下的掉电丢最后事务风险仍在；备份需携带 `-wal`/`-shm`。
+6. **只在 Windows + Python 3.15.2 + Node v22.22.2 实测**，未跑其它 Python 版本、macOS/Linux 或真实客户端；测试包装 `tempfile.mkdtemp` 仅是本机沙箱权宜。
+7. **未生效于已安装环境**：本分支没有替换 `~/.everthread/connector-0.6`（`dsh/index.js` 哈希仍是旧版），真实 `~/.everthread/memory.db` 未被本次测试触碰；需要用户确认后再断开旧连接器、用本分支重装并重启客户端。尚未合并 main、未推送。

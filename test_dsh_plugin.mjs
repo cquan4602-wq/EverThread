@@ -72,9 +72,15 @@ const step2 = contextConfig.text({agent, session}) || ''
 // Final answer of the turn -> Stop event should persist the reply.
 onSession(session, {type: 'assistant/message', data: {turn: 7, message: {content: [{type: 'text', text: '已完成：四帧动画验证通过。'}]}}})
 onSession(session, {type: 'turn/end', data: {turn: 7}})
-await new Promise(r => setTimeout(r, 1500))
-const savedReply = cli('recall', '--project', '桌面宠物')
-const stopSaved = savedReply.includes('四帧动画验证通过')
+const deadline = Date.now() + 6000
+let stopSaved = false
+while (Date.now() < deadline) {
+  if (cli('recall', '--project', '桌面宠物').includes('四帧动画验证通过')) {
+    stopSaved = true
+    break
+  }
+  await new Promise(r => setTimeout(r, 100))
+}
 
 // A new turn must fetch fresh memory (signature changed by a new decision).
 cli('save', '--project', '桌面宠物', '--body', '决定：背景色用米色。')
@@ -82,14 +88,50 @@ const userMsg2 = {id: 'user-2', source: {kind: 'user'}, content: [{type: 'text',
 await preStep({agent, turn: 8, messages: [userMsg, userMsg2]}, next)
 const turn2 = contextConfig.text({agent, session}) || ''
 
+// Concurrent pre-step calls for the same key must share one request.
+const concurrentSession = {id: 'sess-concurrent-test'}
+const concurrentAgent = {session: concurrentSession}
+const concurrentMsgs = [{id: 'cu-1', source: {kind: 'user'}, content: [{type: 'text', text: '桌宠继续'}]}]
+await Promise.all([
+  preStep({agent: concurrentAgent, turn: 1, messages: concurrentMsgs}, next),
+  preStep({agent: concurrentAgent, turn: 1, messages: concurrentMsgs}, next),
+])
+const concurrentOut = contextConfig.text({agent: concurrentAgent, session: concurrentSession}) || ''
+
+// Earlier opt-out or long user history must not poison later turns.
+const historySession = {id: 'sess-history-test'}
+const historyAgent = {session: historySession}
+const oldOptOut = {id: 'hu-0', source: {kind: 'user'}, content: [{type: 'text', text: '这次别记'}]}
+const bigFiller = {id: 'hu-big', source: {kind: 'user'}, content: [{type: 'text', text: 'x'.repeat(8100)}]}
+const freshMsg = {id: 'hu-1', source: {kind: 'user'}, content: [{type: 'text', text: '桌宠继续看动画'}]}
+await preStep({agent: historyAgent, turn: 1, messages: [oldOptOut, bigFiller, freshMsg]}, next)
+const historyOut = contextConfig.text({agent: historyAgent, session: historySession}) || ''
+
+// Steering with a new user message in the same turn must evaluate only the new message.
+const steerSession = {id: 'sess-steer-test'}
+const steerAgent = {session: steerSession}
+const steer1 = {id: 'su-1', source: {kind: 'user'}, content: [{type: 'text', text: '桌宠动画'}]}
+await preStep({agent: steerAgent, turn: 3, messages: [steer1]}, next)
+const steerOut1 = contextConfig.text({agent: steerAgent, session: steerSession}) || ''
+const steer2 = {id: 'su-2', source: {kind: 'user'}, content: [{type: 'text', text: '换个话题，今天吃什么'}]}
+await preStep({agent: steerAgent, turn: 3, messages: [steer1, steer2]}, next)
+const steerOut2 = contextConfig.text({agent: steerAgent, session: steerSession}) || ''
+
 const checks = {
   step1_has_memory: step1.includes('四帧'),
   step2_has_memory: step2.includes('四帧'),
   stop_saved_reply: stopSaved,
   turn2_has_new_memory: turn2.includes('米色'),
+  concurrent_keeps_memory: concurrentOut.includes('四帧'),
+  history_not_poisoned: historyOut.includes('四帧'),
+  steer_drops_old_project: steerOut1.includes('四帧') && !steerOut2.includes('四帧'),
 }
 console.log(JSON.stringify({
   ...checks,
-  lengths: {step1: step1.length, step2: step2.length, turn2: turn2.length},
+  lengths: {
+    step1: step1.length, step2: step2.length, turn2: turn2.length,
+    concurrent: concurrentOut.length, history: historyOut.length,
+    steer1: steerOut1.length, steer2: steerOut2.length,
+  },
 }))
 process.exit(Object.values(checks).every(Boolean) ? 0 : 1)

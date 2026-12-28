@@ -33,6 +33,14 @@ VALUE=re.compile(r"^\s*(?:现在|最终|以后|统一|还是|就|先|确定|决�
                  r"([^，,。！？；;\n]{1,42})[，,。！？；;\n]?$")
 TENTATIVE=re.compile(r"未决定|未确认|还没确认|先不改|不改成|不改为|之前|曾经|假设|推测|假设|可能|大概|也许|猜|似乎|建议|考虑|要不|要不要|是否|如果|假如|例如|比如|备选|试试|或许|\?|？|吗[。！]?$|未确定|待确认|还没定|暂定|不确定|好像|据说|maybe|perhaps",re.I)
 REVISION=re.compile(r"还是用|还是选|决定|确定|确认|最终|改成|改为|改用|换成|换为|调整为|纠正|更正|以后|定为|以此为准|不再")
+_FIELD_CLAIM_NAMES=r"(?:"+"|".join(FIELDS.values())+r"|配色)"
+_AGENT_SET_VERB=r"(?:改成|改为|改用|换[成为]|设[成为]|设置为|调[成为]|调整为|定为|确定为|切换为)"
+_AGENT_MOD=r"(?:已经|已|统一|最终|重新|先|直接|也|就|都|被){0,3}"
+_AGENT_FROM_GAP=r"(?:从[^，,。；;：:]{1,15}?)?"
+AGENT_CHANGE=re.compile(
+    _FIELD_CLAIM_NAMES+r"\s*"+_AGENT_MOD+_AGENT_FROM_GAP+_AGENT_MOD+_AGENT_SET_VERB
+    +r"|"+_FIELD_CLAIM_NAMES+r"\s*(?:现在是|目前是|当前是|已经是|已是)[^。！？；;\n]{1,30}(?:生效|更新|应用|启用)"
+)
 SPLIT=re.compile(r"\n+|(?<=[。！？；])|(?<=[.!?])\s+")
 NEGATIVE=re.compile(r"禁止|不得|不许|必须|不要|不能|仅限|不允许|只能|严禁")
 LABELS={"user":"用户原话","agent":"助手回复","manual":"手动记录","legacy":"历史记录"}
@@ -196,10 +204,9 @@ def decide(rows,focus="",sleep=True,current=""):
             r.update(state="已忽略",reason="你选择了不再带上，仍可恢复")
         elif r["state"]!="已休眠":
             for tag,s,slot,uncertain in parts[ident]:
-                if agent and not uncertain and (slot or (REVISION.search(s)
-                        and any(re.search(pattern,s) for pattern in FIELDS.values()))):
-                    # 未经确认的助手回复即使自称“已经改成/已经生效”，也不能当用户决定。
-                    # 尾随从句会让 field_of() 认不出槽位，所以这里再看一眼改口用语。
+                if agent and not uncertain and (slot or AGENT_CHANGE.search(s)):
+                    # 未经确认的助手回复即使自称“已经改成/已经设为/已经生效”，也不能当用户决定。
+                    # 尾随从句会让 field_of() 认不出槽位，所以只认字段词紧跟改口或生效断言。
                     rejected.append(("待核实","助手不能替用户拍板或改口"))
                     continue
                 if slot:
@@ -222,7 +229,7 @@ def decide(rows,focus="",sleep=True,current=""):
                     rejected.append(("待核实","提问或猜想不当成已确认事实"))
                     continue
                 if agent and (r["kind"] in ("验证记录","项目决定","有效做法","需求与限制")
-                              or NEGATIVE.search(s) or re.search(r"已验证|已确认|已实测|通过|成功|确定",s)):
+                              or NEGATIVE.search(s) or re.search(r"已验证|已确认|已实测|已生效|已切换|已更新|通过|成功|确定",s)):
                     s="【助手未核】"+s
                 if slot and not uncertain:
                     # In "from X to Y", retain only Y in the effective excerpt.

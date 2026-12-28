@@ -28,8 +28,9 @@ class StorageTests(unittest.TestCase):
 
     def test_reader_does_not_block_writer(self):
         dbfile = et.HOME / "memory.db"
-        hold = 1.2
         locked = threading.Event()
+        release = threading.Event()
+        reader_still_open = []
         errors = []
 
         def hold_reader():
@@ -39,7 +40,9 @@ class StorageTests(unittest.TestCase):
                     reader.execute("BEGIN")
                     reader.execute("SELECT body FROM notes").fetchall()
                     locked.set()
-                    time.sleep(hold)
+                    if not release.wait(5):
+                        errors.append(TimeoutError("reader release timed out"))
+                    reader_still_open.append(not errors)
                     reader.rollback()
                 finally:
                     reader.close()
@@ -55,9 +58,11 @@ class StorageTests(unittest.TestCase):
             et.run("save", project="并发测试", body="并发写入：读事务进行中也应马上成功。")
             elapsed = time.perf_counter() - start
         finally:
+            release.set()
             thread.join()
         self.assertEqual(errors, [])
-        self.assertLess(elapsed, hold * 0.5, f"writer waited {elapsed:.3f}s behind a reader")
+        self.assertEqual(reader_still_open, [True])
+        self.assertLess(elapsed, 2.0, f"writer waited {elapsed:.3f}s behind a reader")
         self.assertEqual(len(et.run("recall", project="并发测试")), 2)
 
     def test_writer_waits_for_short_concurrent_write(self):
@@ -96,6 +101,53 @@ class StorageTests(unittest.TestCase):
             thread.join()
         self.assertEqual(errors, [])
         self.assertEqual(len(et.run("recall", project="并发测试")), 2)
+
+    def test_locked_legacy_db_keeps_safe_synchronous_mode(self):
+        with tempfile.TemporaryDirectory(prefix="everthread-locked-legacy-") as folder:
+            previous = et.HOME
+            et.HOME = Path(folder)
+            locked = threading.Event()
+            release = threading.Event()
+            errors = []
+            try:
+                legacy = sqlite3.connect(et.HOME / "memory.db")
+                try:
+                    legacy.execute("CREATE TABLE t(x INTEGER)")
+                    legacy.commit()
+                finally:
+                    legacy.close()
+
+                def hold_exclusive():
+                    try:
+                        conn = sqlite3.connect(et.HOME / "memory.db")
+                        try:
+                            conn.execute("BEGIN EXCLUSIVE")
+                            locked.set()
+                            release.wait(5)
+                            conn.rollback()
+                        finally:
+                            conn.close()
+                    except Exception as exc:  # pragma: no cover - reported below
+                        errors.append(exc)
+                        locked.set()
+
+                thread = threading.Thread(target=hold_exclusive)
+                thread.start()
+                try:
+                    self.assertTrue(locked.wait(5))
+                    db = et.connect_db(timeout=0.05)
+                finally:
+                    release.set()
+                    thread.join()
+                try:
+                    # SQLite synchronous=FULL is 2; must not drop to NORMAL (1) when WAL failed.
+                    self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)
+                    self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "delete")
+                finally:
+                    db.close()
+                self.assertEqual(errors, [])
+            finally:
+                et.HOME = previous
 
     def test_existing_database_is_upgraded_without_losing_notes(self):
         with tempfile.TemporaryDirectory(prefix="everthread-legacy-") as folder:

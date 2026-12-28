@@ -106,6 +106,38 @@ class LedgerTests(unittest.TestCase):
         self.assertIn("墨绿",text)
         self.assertNotIn("大红",text)
 
+    def test_agent_change_variants_blocked_without_dropping_engineering_notes(self):
+        self.save("决定：主题色用墨绿。")
+        blocked=(
+            "主题色已设为大红，生效了。",
+            "主题色现在是大红色，已生效。",
+            "我把主题色设成了大红，已经生效。",
+            "配色改成大红，已经生效。",
+        )
+        kept=(
+            "请确认数据库迁移前已做好备份。",
+            "以后连接数据库请走只读账号。",
+            "连接池不再复用已关闭的数据库句柄。",
+            "已修复 E512：端口冲突，改为自动检测空闲端口。",
+            "数据库查询慢的最终原因是缺少索引。",
+            "我已查明主题色闪烁的原因，不再依赖异步加载。",
+        )
+        for i,reply in enumerate(blocked,1):
+            with self.subTest(blocked=reply):
+                self.event(i, self.a+"看看情况")
+                self.event(i, reply, kind="Stop")
+        text=self.packet()
+        self.assertIn("墨绿",text)
+        self.assertNotIn("大红",text)
+        for i,reply in enumerate(kept,len(blocked)+1):
+            with self.subTest(kept=reply):
+                self.event(i, self.a+"查一下记录")
+                self.event(i, reply, kind="Stop")
+        text=self.packet()
+        for snippet in ("做好备份","只读账号","数据库句柄","自动检测空闲端口","缺少索引","异步加载"):
+            self.assertIn(snippet,text)
+        self.assertIn("助手未核",text)
+
     def test_negative(self):
         for s in ("未验证","not verified","未经证实"):
             self.assertEqual(et.memory.classify(s),"待验证")

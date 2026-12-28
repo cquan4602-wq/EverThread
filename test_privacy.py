@@ -10,6 +10,10 @@ _ALNUM = "0123456789abcdefghijklmnopqrstuvwxyz"
 FAKE_GH = "ghp_" + (_ALNUM * 2)[:36]
 FAKE_SK = "sk-proj-" + (_ALNUM * 2)[:32]
 FAKE_JWT = "eyJhbGciOiJIUzI1NiJ9." + (_ALNUM * 2)[:24] + "." + (_ALNUM * 3)[:40]
+FAKE_GLPAT = "glpat-" + (_ALNUM * 2)[:20]
+FAKE_HF = "hf_" + (_ALNUM * 2)[:34]
+FAKE_AIZA = "AIza" + (_ALNUM * 2)[:35]
+FAKE_NPM = "npm_" + (_ALNUM * 2)[:36]
 
 
 class PrivacyFilterTests(unittest.TestCase):
@@ -51,6 +55,35 @@ class PrivacyFilterTests(unittest.TestCase):
             "个人网站：这个函数里的 password: str 类型注解要改吗？",
             "个人网站：token 改成自动刷新吧。",
             "个人网站：密码改成 8 位以上更安全。",
+            "个人网站：password is hashed with bcrypt",
+            "个人网站：password is encrypted at rest",
+            "个人网站：token is jwt",
+            "个人网站：token = cookie",
+            "个人网站：token is revoked after logout",
+            "个人网站：token is refreshed automatically",
+            "个人网站：密码 bcrypt 加密怎么配",
+            "个人网站：验证码 OCR 识别率太低",
+            "个人网站：密码 hash 存数据库里",
+            "个人网站：密码 SHA-256 加盐",
+            "个人网站：密码改成 bcrypt 哈希",
+            "个人网站：密码 reset 流程怎么写",
+            "个人网站：密钥 AES 加密方案",
+            "个人网站：token: unknown 类型报错",
+            "个人网站：password: old 和 new 对比",
+            "个人网站：密码是 empty 的时候提示必填",
+            "个人网站：不要记录接口耗时日志",
+            "个人网站：这里不保存密码明文",
+            '个人网站：API_KEY=os.getenv("API_KEY")',
+            "个人网站：password = getpass()",
+            "个人网站：postgres://user:password@localhost/db 示例文档",
+            "个人网站：不要记日志里包含用户输入",
+            "个人网站：别记日志，改成写指标文件。",
+            "个人网站：特别记录一下这个决定",
+            "个人网站：能不能分别记录两个项目的偏好？",
+            "个人网站：Bearer authentication 和 Basic 的区别",
+            "个人网站：token is expired.",
+            "个人网站：password: required.",
+            "个人网站：不要记录用户的密码明文",
         ]
         for i, text in enumerate(phrases, 1):
             with self.subTest(text=text):
@@ -76,6 +109,23 @@ class PrivacyFilterTests(unittest.TestCase):
             "个人网站：数据库密码改成 Hunter2Pass!",
             "个人网站：token 改成 abcd1234efgh",
             "个人网站：这次别记，主题色改成粉色。",
+            "个人网站：不要记录这轮对话。",
+            "个人网站：不保存这个会话。",
+            "个人网站：密码：“Hunter2Pass!”",
+            "个人网站：password=`Hunter2Pass!`",
+            "个人网站：password: My(Pass)1",
+            f"个人网站：Bearer: {FAKE_JWT}",
+            "个人网站：postgres://admin:S3cr3tPass@localhost:5432/app",
+            "个人网站：mysql://root:Hunter2Pass!@127.0.0.1/db",
+            "个人网站：秘钥是 Abc123xyz",
+            "个人网站：令牌是 Abc123xyz",
+            f"个人网站：我的 Google key 是 {FAKE_AIZA}",
+            f"个人网站：GitLab token {FAKE_GLPAT}",
+            f"个人网站：HF token {FAKE_HF}",
+            f"个人网站：npm_token={FAKE_NPM}",
+            "个人网站：别记录这段对话。",
+            "个人网站：不要记我的密码。",
+            "个人网站：不记录这次对话。",
         ]
         for i, text in enumerate(samples, 1):
             with self.subTest(text=text):

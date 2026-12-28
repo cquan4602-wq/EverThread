@@ -21,7 +21,15 @@ class DshPluginTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + "\n" + proc.stderr)
         lines = [line for line in proc.stdout.splitlines() if line.strip().startswith("{")]
         result = json.loads(lines[-1])
-        for key in ("step1_has_memory", "step2_has_memory", "stop_saved_reply", "turn2_has_new_memory"):
+        for key in (
+            "step1_has_memory",
+            "step2_has_memory",
+            "stop_saved_reply",
+            "turn2_has_new_memory",
+            "concurrent_keeps_memory",
+            "history_not_poisoned",
+            "steer_drops_old_project",
+        ):
             self.assertTrue(result[key], msg=f"{key} failed: {result}")
 
 

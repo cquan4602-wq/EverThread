@@ -24,39 +24,70 @@ CREATE TABLE IF NOT EXISTS et_options(key TEXT PRIMARY KEY, value INTEGER);
 """
 PLAIN = ("用简单的日常说法，直接说要做什么、为什么。没必要时不用解释过程，"
          "不要播报分类、切换、压缩等后台动作。")
-# 明确说“这一轮别记/不保存”：整轮跳过，既不召回也不写入（和以前一样）。
-OPTOUT = re.compile(r"别记|不要记|不记录|不保存|隐私模式|off the record|do not (?:remember|save)", re.I)
+# 明确说“这一轮别记/不保存”：整轮跳过，既不召回也不写入（和以前一样）；
+# 排除“不要记录日志”“不保存明文/密码”等描述系统设计的正常开发句式。
+OPTOUT = re.compile(
+    r"(?<![特分识类级区性差个告])别记(?!.{0,8}(?:日志|耗时|指标|流水|审计))"
+    r"|不要记录(?!.{0,8}(?:日志|耗时|指标|流水|审计|明文))|不要记(?!录)(?!.{0,8}(?:日志|耗时|指标|流水|审计))"
+    r"|不记录(?!.{0,8}(?:日志|耗时|指标|流水|审计|明文))"
+    r"|不保存(?!明文|密码|私钥|密钥|口令|令牌|凭据|敏感|日志|副本|原图|原文件|用户|数据|到库|到数据库|进数据库|在前端|在本地|在客户端)"
+    r"|隐私模式|off the record|do not (?:remember|save)",
+    re.I,
+)
 
 # 只是提到“密码、token、API key、验证码”是在正常聊开发；只有出现真实凭据样子的值
-# 才当作敏感内容：常见 token 前缀 / PEM 头、Authorization 后的凭据值、或
-# “关键词 + 是/为/:/=”后紧跟的凭据样字符串。
-_CRED_VALUE = r"[A-Za-z0-9][A-Za-z0-9!@#$%^&*_.+\-]{2,}"
+# 才当作敏感内容：常见 token 前缀 / PEM 头、数据库连接串口令、Authorization/Bearer 后的凭据值、
+# 或“关键词 + 是/为/:/=/改成/设为/换成…”后紧跟的凭据样字符串。
+_CRED_SEG = r"[A-Za-z0-9!@#$%^&*_.+\-]"
+_CRED_VALUE = (
+    r"[A-Za-z0-9](?:" + _CRED_SEG + r"{2,}|"
+    + _CRED_SEG + r"*\(" + _CRED_SEG + r"+\)" + _CRED_SEG + r"+)"
+)
 _CRED_END = r"(?![A-Za-z0-9_(\[\{.])"   # 后面紧跟 ( [ { . 时是代码/调用，不是凭据
+_OPEN_QUOTE = r"[\"'“‘`]?"
 _NOT_PLAIN_WORD = (
     r"(?!(?:empty|null|none|missing|required|invalid|expired|wrong|correct|optional|hidden|masked|"
     r"shown|visible|undefined|true|false|set|unset|changed|updated|reset|forgotten|here|this|that|"
     r"there|not|your|my|any|all|every|some|more|less|long|short|strong|weak|valid|enabled|disabled|"
-    r"str|int|float|bool|bytes|string|number|boolean|object|array|dict|list|void|minimum|maximum|"
-    r"min|max|type|types|value|values|field|fields|param|params|variable|function|method|class|"
-    r"interface|request|response)\b)"
+    r"str|int|float|bool|bytes|string|number|boolean|object|array|dict|list|void|any|unknown|never|"
+    r"minimum|maximum|min|max|type|types|value|values|field|fields|param|params|variable|function|"
+    r"method|class|interface|request|response|hash|hashed|encrypt|encrypted|decrypt|decrypted|"
+    r"salted|plaintext|plain|blank|default|placeholder|example|sample|dummy|mock|fake|old|new|"
+    r"revoked|rotated|refreshed|issued|leaked|exposed|hardcoded|readonly|nullable|stored|saved|"
+    r"sent|received|needed|used|matched|mismatch|denied|failed|error|jwt|oauth|bearer|cookie|"
+    r"header|session|bcrypt|argon2|pbkdf2|scrypt|sha-?\d+|md5|aes|rsa|hmac|uuid|hex|base64|ocr|svg|"
+    r"png|jpg|gif|regex|refresh|rotate|env|config|cfg|auto|manual|local|remote|authentication|"
+    r"authorization|scheme|flow|mechanism|credential|credentials|standard|approach|pattern|support|"
+    r"supported|documentation|docs|spec|specification|rfc|mode)"
+    r"(?=$|[\s,，。.;；!?！？|:\"'”’\)\]\}）】》>/+]))"
 )
 _ASSIGN = r"(?:[:=：]|is\b|改成了|改成|改为|设成|设为|设置为|换成|换为|重置为|是|为)"
 _CRED_KEYWORD = (
-    r"(?:password|passwd|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?token|"
-    r"refresh[ _-]?token|secret[ _-]?key|client[ _-]?secret)"
+    r"(?<![A-Za-z0-9])(?:password|passwd|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?token|"
+    r"refresh[ _-]?token|secret[ _-]?key|client[ _-]?secret|npm[ _-]?token)"
+)
+_CN_CRED_KEYWORD = r"(?:密码|口令|私钥|验证码|密钥|秘钥|令牌)"
+_DB_URI = (
+    r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|oracle)"
+    r"://[^:/\s@]*:(?!(?:password|pass|pwd|secret|<[^>]*>|\$\{[^}]*\}|\.\.\.|xxx+|\*{3,})@)"
+    r"[^@\s]{3,}@[^\s]+"
 )
 SECRET = re.compile(
     r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{12,}"
     r"|(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}"
     r"|(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{10,}"
+    r"|(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}"
+    r"|(?<![A-Za-z0-9])hf_[A-Za-z0-9]{20,}"
+    r"|(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])"
     r"|(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])"
     r"|-----BEGIN"
-    r"|authorization\s*[:=]\s*(?:basic|bearer|token)\s+[A-Za-z0-9._~+/=\-]{8,}"
-    r"|bearer\s+[A-Za-z0-9._~+/=\-]{8,}"
-    r"|" + _CRED_KEYWORD + r"\s*" + _ASSIGN + r"\s*[\"']?" + _NOT_PLAIN_WORD + _CRED_VALUE + _CRED_END +
-    r"|(?:密码|口令|私钥|验证码|密钥)\s*" + _ASSIGN + r"\s*[\"']?" + _CRED_VALUE + _CRED_END +
-    r"|(?:密码|口令|私钥|验证码|密钥)\s+" + _CRED_VALUE + _CRED_END,
+    r"|" + _DB_URI +
+    r"|authorization\s*[:=]\s*(?:basic|bearer|token)\s+" + _NOT_PLAIN_WORD + r"[A-Za-z0-9._~+/=\-]{8,}"
+    r"|bearer(?:\s*[:=]\s*|\s+)" + _NOT_PLAIN_WORD + r"[A-Za-z0-9._~+/=\-]{8,}"
+    r"|" + _CRED_KEYWORD + r"\s*" + _ASSIGN + r"\s*" + _OPEN_QUOTE + _NOT_PLAIN_WORD + _CRED_VALUE + _CRED_END +
+    r"|" + _CN_CRED_KEYWORD + r"\s*" + _ASSIGN + r"\s*" + _OPEN_QUOTE + _NOT_PLAIN_WORD + _CRED_VALUE + _CRED_END +
+    r"|" + _CN_CRED_KEYWORD + r"\s+" + _OPEN_QUOTE + _NOT_PLAIN_WORD + _CRED_VALUE + _CRED_END,
     re.I,
 )
 # 提示词仍用“整轮跳过”的判断（明确别记，或出现疑似凭据）；
@@ -325,6 +356,7 @@ def pick(db,code,number):
 
 def main():
     import everthread
+    everthread.DB_TIMEOUT = 3
     here=Path(__file__).resolve().parent
     if (here/".everthread").is_file():
         everthread.HOME=here.parent
