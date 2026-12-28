@@ -5,7 +5,7 @@
 - **动态项目别名**（`et_alias` / `et_alias_evidence` / `et_alias_usage`）：从用户明确表达中学习项目称呼，按独立会话证据计分（明确声明 +2、派生简称 +1、否认 -2，封顶 5）；宽泛词、敏感内容和助手回复不参与；多个项目共用时标记 `shared` 并暂停使用；说「不是这个项目」会立即暂停刚用到的别名（即使分数高），需要新的明确声明才恢复。明确学过的称呼可冷启动路由；派生简称必须当前会话已在该项目上下文中才可路由。支持 `everthread.py aliases` 查看、`--action delete/reset` 删除/重置，`auto` 设置项 `aliases` 与面板开关可关闭自动学习。
 - **记忆证据与可信度**（`et_evidence`）：按来源、决定/偏好/临时设想、已验证事实、失败经验、有效做法、助手推测等生成静态原因与 0–100 可信度；回执与列表可见，用户确认提高到 90+，助手未确认「已验证/已修复」只算低可信参考。新增 `review action=deny`（面板「否定这条」）：从上下文隐藏但保留原文，`auto` 可恢复。
 - **失败→方案关联**（`et_link`）：同项目同错误码的失败与后续有效做法建立 `failure_solution` 关联，记录适用条件词（如旧驱动、GPU、并发），跨项目不串联；未确认的助手声明不当作已验证方案。统一 `link_role` 资格判断，`confirm/deny/mute/auto/move/delete` 后同步重算，增量保存与全量重建结果一致。`memory.recall` 带上 `【适用条件：…】`。
-- **回复隐私守卫修正**：`privacy.sensitive_reply` 不再因普通代码片段（多个花括号）或 `example`/`demo` 占位 JSON 误拦助手回复；改用无片段数量上限的键值扫描覆盖畸形 JSON、Python 字典和超多片段，真实 token、疑似真实 JSON 凭据值和中文赋值仍拦截；普通代码引用/调用与占位词例外保留；提示词仍使用严格的 `privacy.sensitive`。
+- **回复隐私守卫修正**：`privacy.sensitive_reply` 不再因普通代码片段（多个花括号）或 `example`/`demo` 占位 JSON 误拦助手回复；键值扫描器与结构化 JSON 解析互补并共享敏感字段定义（含 `idtoken`/`privatekey` 与 Unicode 转义字段/值），覆盖畸形 JSON、Python 字典和超多片段；真实 token、疑似真实 JSON 凭据值和中文赋值仍拦截；普通代码引用/调用与占位词例外保留；提示词仍使用严格的 `privacy.sensitive`。
 - **Schema 升至 3**：新增表全部 `CREATE TABLE IF NOT EXISTS`；旧库原地补建并回填 `et_evidence`/`et_link`，不改旧 notes 原文；已有别名/证据/关联数据不存原始对话正文（别名证据仅存 kind、thread 摘要、证据摘要与时间）。
 - **未完成/留待下一阶段**：Phase 3 增量上下文（仅保留 0.6.4 已有的整包去重与自适应精简，未做 delta/版本状态机）；Phase 4 仅完成回复误拦截收尾与新增数据隐私审计，未做完整威胁建模/模糊测试；自动别名的大规模盲测、多用户身份隔离（当前 `owner='local'` 单用户库）、P95 异机基准、macOS/Linux 实机运行未验证；无在线模型调用测试。
 

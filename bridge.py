@@ -284,8 +284,13 @@ def _extract_explicit_aliases(text,names):
 
 
 def _alias_add_deny(db,project,alias,norm,thread,now):
-    _alias_evidence_add(db,project,alias,norm,"deny",thread,
-                        digest("deny|"+project+"|"+norm),now)
+    ev_digest=digest("deny|"+project+"|"+norm)
+    # Symmetric with explicit re-declaration: a repeated denial in the same
+    # thread refreshes evidence order without increasing the evidence count.
+    db.execute("""DELETE FROM et_alias_evidence WHERE owner=? AND project=? AND norm=?
+        AND kind='deny' AND thread=? AND digest=?""",
+        (ALIAS_OWNER,project,norm,thread,ev_digest))
+    _alias_evidence_add(db,project,alias,norm,"deny",thread,ev_digest,now)
     _alias_store(db,project,alias,norm,now)
 
 

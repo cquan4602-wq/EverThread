@@ -92,7 +92,7 @@
 
 | 命令 | 结果 |
 |---|---|
-| `python -X utf8 -m unittest -q` | **Ran 96 tests in 27.750s，OK**（退出码 0） |
+| `python -X utf8 -m unittest -q` | **Ran 96 tests in 28.014s，OK**（退出码 0） |
 | `python -X utf8 audit_memory.py` | 15/15 |
 | `python -X utf8 audit_boundaries.py` | 37/37（隐私 10/10、正常开发 8/8、回流 4/4、路由 9/9、自定义约定 3/3、备份 3/3） |
 | `python -X utf8 casual_test.py` | Codex 19/19、DeepSeek Harness 19/19 |
@@ -107,9 +107,9 @@
 
 | 虚构记忆条数 | DB 大小 | 平均 | P95 | 关键记忆命中 | 诱饵泄漏 | 最近轨迹 |
 |---:|---:|---:|---:|---|---|---|
-| 100 | 168.0 KB | 11.42 ms | 12.73 ms | 是 | 否 | injected / 关键项目 / 430 字符 |
-| 1,000 | 372.0 KB | 24.15 ms | 29.36 ms | 是 | 否 | injected / 关键项目 / 1322 字符 |
-| 10,000 | 2372.0 KB | 133.11 ms | 140.38 ms | 是 | 否 | injected / 关键项目 / 1320 字符 |
+| 100 | 168.0 KB | 11.1 ms | 12.46 ms | 是 | 否 | injected / 关键项目 / 430 字符 |
+| 1,000 | 372.0 KB | 23.49 ms | 26.21 ms | 是 | 否 | injected / 关键项目 / 1322 字符 |
+| 10,000 | 2372.0 KB | 133.84 ms | 140.30 ms | 是 | 否 | injected / 关键项目 / 1320 字符 |
 
 ### Token 对比及统计口径
 
@@ -166,3 +166,12 @@ DeepSeek 通过已打开的 Codex 桌面「codex」对话发送交付摘要，�
 3. **P1 失败关联失效残留（`ledger.review/link_note/sync_links`）**：旧实现未完整处理 deny/mute/auto 导致的失效，撤销确认后旧链接可能保持 active；增量与全量重建口径不一致。**修复**：抽出统一 `link_role(body, role, action)` 资格判断（deny/mute、隐私/opt-out、未确认助手都不是有效端点，仅 confirm 的助手回复可作有效做法；失败与方案用同一资格），`link_note` 直接复用 `sync_links` 全项目重建，`review` 的 confirm/deny/mute/auto 与 `move`（新旧两个项目）都同步重建，`delete`/编辑触发器清理；新增助手声明 confirm→deny/mute/auto 生命周期、失败/方案 mute 撤销/恢复、移动/删除、全量重建与当前链接一致测试。
 
 **修复后复测**（同一隔离环境）：unittest **96 项全部通过（27.750s）**；audit_memory 15/15；audit_boundaries 37/37；casual_test 双端 19/19；long_test 四档 `[]`；compare 6/6；independent_eval 56/56；bench_scale 100/1000/10000 条：平均 11.42/24.15/133.11 ms、P95 12.73/29.36/140.38 ms，关键命中、无诱饵泄漏、DB 168/372/2372 KB。新增恢复逻辑和完整重建的代价（每项目全量扫描）已记入风险；本轮未扩 Phase 3 或新功能，符合 Codex「以收敛为目标」。
+
+## 十二、第二轮 Codex 复核与修复（最终收敛轮）
+
+第二轮 Codex 只读审查 `80837f1` 的结论：**暂缓候选验收，仅剩两项阻断问题；失败关联生命周期修复基本认可，全量重建性能列为后续优化、不阻塞本轮；要求不扩功能、不启动 Phase 3，修完后提交最终收敛。**
+
+1. **P0 隐私字段识别不一致（`privacy.py → sensitive_reply()`）**：`_REPLY_KEYWORDS` 未覆盖原 `_KEYS` 中的 `idtoken` / `privatekey`；正则替代 JSON 解析后也可能漏掉 Unicode 转义字段名（如 `\u0074oken`）。**修复**：`_REPLY_KEYWORDS` 改为从与结构化解析器相同的 `_KEYS` 集合自动派生（并为 `apikey/accesstoken/refreshtoken/secretkey/clientsecret/npmtoken/idtoken/privatekey` 提供分隔符/驼峰变体）；恢复 `_REPLY_DECODER`/`_reply_pairs` 结构化解析，对原始文本与 NFKC 文本都运行 `_reply_structured`（最多尝试 256 个对象，超限保守判敏感）；JSON 解码前会还原 `\u0074oken` 这类转义键名及转义值。新增遍历全部 `_KEYS` 的 JSON 测试、常见驼峰/下划线键测试、转义键名与转义值测试，全部拦截且不写原文库；普通代码/占位示例测试仍通过。
+2. **P1 别名重复纠正可能失效（`bridge.py → _alias_add_deny()`）**：旧实现用固定摘要 `INSERT OR IGNORE`，同线程「否认→重新声明→再次否认」时第二次否认可能因证据去重不刷新顺序，导致错误别名仍生效。**修复**：`_alias_add_deny` 对称于明确声明的恢复逻辑：先删除本线程同摘要的旧 `deny` 证据行再插入新行，刷新 rowid/顺序但**不增加证据计数**；高分别名测试追加同线程两轮「路由→否认→恢复」循环（共三次否认/恢复）验证每次都能重新暂停并恢复，证据计数不膨胀。
+
+**第二轮修复后最终复测**（隔离临时库）：unittest **96 项全部通过（28.014s）**；audit_memory 15/15；audit_boundaries 37/37；casual_test 双端 19/19；long_test 四档 `[]`（332/336/336/336 字符）；compare 6/6（1283/246 字符）；independent_eval 56/56（误判 0、漏判 0）；bench_scale 100/1000/10000 条：平均 11.1/23.49/133.84 ms、P95 12.46/26.21/140.30 ms，关键命中、无诱饵泄漏、DB 168/372/2372 KB。本轮修复提交见分支最新提交；修复范围严格限定在 Codex 指出的两项及相应回归测试，未加入新功能。

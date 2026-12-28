@@ -131,6 +131,14 @@ class AdaptiveMemoryTests(unittest.TestCase):
         self.assertNotEqual(restored["state"], "denied")
         self.assertEqual(restored["explicit_count"], count)
         self.assertIn("幕布用青色", self.send("小记那个项目，咱们继续优化一下。", 7, sid="h0"))
+        # Repeated same-thread deny/recover cycles must both refresh evidence order.
+        for cycle in range(2):
+            turn = 8 + cycle * 3
+            self.assertIn("幕布用青色", self.send("小记那个项目，咱们继续优化一下。", turn, sid="h0"))
+            self.send("不是这个项目", turn + 1, sid="h0")
+            self.assertEqual(self.aliases()["小记"]["state"], "denied")
+            self.send(f"{project}，就那个小记。", turn + 2, sid="h0")
+            self.assertNotEqual(self.aliases()["小记"]["state"], "denied")
 
     def test_shared_alias_is_ambiguous_until_deleted(self):
         for project in ("寒江相机", "晨星剧场"):
@@ -352,6 +360,15 @@ class AdaptiveMemoryTests(unittest.TestCase):
                 self.send("", 10 + i, sid=f"pq{i}", stop=True, reply=bad)
                 self.assertEqual(self.last_trace()["outcome"], "skipped_reply_secret")
         self.assertFalse(privacy.sensitive_reply("示例代码：password = get_password(); token = os.environ['TOKEN']"))
+        # Every structured key, including idtoken/privatekey, and escaped JSON fields/values.
+        import json as _json
+        for key in sorted(privacy._KEYS):
+            with self.subTest(key=key):
+                self.assertTrue(privacy.sensitive_reply(_json.dumps({key: "actual-secret-value-123"})), key)
+        for raw_key in ("idToken", "privateKey", "apiKey", "access_token", "client-secret"):
+            self.assertTrue(privacy.sensitive_reply('{"' + raw_key + '":"actual-secret-value-123"}'), raw_key)
+        self.assertTrue(privacy.sensitive_reply(r'{"\u0074oken":"actual-secret-9988"}'))
+        self.assertTrue(privacy.sensitive_reply(r'{"token":"\u0072eal-secret-9988"}'))
 
     # ---- Migration --------------------------------------------------------
     def test_upgrade_from_064_schema_backfills_evidence(self):

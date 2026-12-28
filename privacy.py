@@ -132,11 +132,24 @@ _REPLY_PLACEHOLDERS = frozenset({
     "your-token", "your-key", "xxx", "***", "...", "示例", "样例", "演示",
     "占位", "测试", "例子", "样本", "仅作演示", "仅作演示的样本",
 })
-_REPLY_KEYWORDS = (
-    r"(?:password|passwd|passcode|pwd|secret|token|api[ _-]?key|access[ _-]?token|"
-    r"refresh[ _-]?token|secret[ _-]?key|client[ _-]?secret|npm[ _-]?token|"
-    r"authorization|bearer|otp|密码|口令|私钥|验证码|密钥|秘钥|令牌)"
+_REPLY_KEY_VARIANTS = {
+    "apikey": r"api[ _-]?key",
+    "accesstoken": r"access[ _-]?token",
+    "refreshtoken": r"refresh[ _-]?token",
+    "secretkey": r"secret[ _-]?key",
+    "clientsecret": r"client[ _-]?secret",
+    "npmtoken": r"npm[ _-]?token",
+    "idtoken": r"id[ _-]?token",
+    "privatekey": r"private[ _-]?key",
+}
+# Derived from the same _KEYS set as the structured parser so a key can never
+# be known to one reply guard and forgotten by the other.
+_REPLY_KEY_PARTS = sorted(
+    [_REPLY_KEY_VARIANTS.get(k, re.escape(k)) for k in _KEYS if k.isascii()]
+    + [re.escape(k) for k in _KEYS if not k.isascii()],
+    key=len, reverse=True,
 )
+_REPLY_KEYWORDS = r"(?:" + "|".join(_REPLY_KEY_PARTS) + r")"
 _REPLY_KV = re.compile(
     r"(?is)(?<![A-Za-z0-9])(?:[\"'“”‘’])?(?P<key>" + _REPLY_KEYWORDS + r")"
     r"(?:[\"'“”‘’])?\s*(?::|=|：)\s*"
@@ -172,6 +185,25 @@ def _reply_pairs(pairs):
 
 
 _REPLY_DECODER = json.JSONDecoder(object_pairs_hook=_reply_pairs)
+
+
+def _reply_structured(text):
+    """Decode valid/escaped JSON objects (e.g. \\u0074oken) with shared _KEYS."""
+    start = text.find("{")
+    attempts = 0
+    while start >= 0:
+        attempts += 1
+        if attempts > 256:
+            # Too fragmented to inspect completely; stay conservative.
+            return True
+        try:
+            _, end = _REPLY_DECODER.raw_decode(text, start)
+        except _PrivateValue:
+            return True
+        except (RecursionError, ValueError):
+            end = start + 1
+        start = text.find("{", end)
+    return False
 
 
 def _structured(text):
@@ -267,6 +299,8 @@ def sensitive_reply(text):
             quoted = val[:1] in "\"'“"
             if _reply_value_looks_sensitive(val, quoted=quoted):
                 return True
+        if _reply_structured(source):
+            return True
     return bool(_literal(clean))
 
 
