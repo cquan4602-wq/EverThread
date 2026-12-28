@@ -1,5 +1,6 @@
 import json, os, re, sys, sqlite3, webbrowser, secrets
 from pathlib import Path
+import bridge
 from context_engine import DEFAULT, STYLES, SYSTEM_SPACES, compact, validate, header
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -11,7 +12,7 @@ def run(op="list", **d):
     db.row_factory = sqlite3.Row
     try:
         with db:
-            db.executescript("""
+            db.executescript(bridge.SCHEMA + """
             CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, tags TEXT);
             CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT,
             project TEXT, body TEXT, stamp TEXT DEFAULT (datetime('now','localtime')));
@@ -20,6 +21,23 @@ def run(op="list", **d):
             INSERT OR IGNORE INTO projects VALUES('待整理',''),('全局偏好','');
             """)
             db.execute("BEGIN IMMEDIATE")
+            if op=="pick":
+                selected=bridge.pick(db,d["code"],d["number"])
+                row=db.execute("SELECT settings FROM profiles WHERE project=?",(selected,)).fetchone()
+                settings=validate(json.loads(row[0]) if row else {})
+                notes=db.execute("""SELECT n.id,n.body,pins.note IS NOT NULL AS pinned FROM notes n
+                    LEFT JOIN pins ON pins.note=n.id WHERE n.project=?
+                    ORDER BY pinned DESC,n.id DESC LIMIT 120""",(selected,)).fetchall()
+                return compact(selected,settings,notes)["text"]
+            if op=="bridge":
+                return bridge.bridge(db,d["client"],d["event"])
+            if op=="auto":
+                if "paused" in d:
+                    db.execute("INSERT OR REPLACE INTO et_options VALUES('pause',?)",(int(bool(d["paused"])),))
+                    db.execute("DELETE FROM et_active")
+                    db.execute("DELETE FROM et_turn")
+                    db.execute("DELETE FROM et_choice")
+                return bridge.status(db)
             projects = dict(db.execute("SELECT * FROM projects"))
             p = d.get("project","").strip()
             body = d.get("body","").strip()
@@ -75,7 +93,7 @@ def run(op="list", **d):
                 db.execute("DELETE FROM pins WHERE note=?", (d["id"],))
                 db.execute("DELETE FROM notes WHERE id=?",(d["id"],))
             elif op=="list":
-                return dict(projects=projects, styles=STYLES, defaults=DEFAULT,
+                return dict(auto=bridge.status(db),projects=projects, styles=STYLES, defaults=DEFAULT,
                             system=SYSTEM_SPACES, notes=[dict(x) for x in db.execute(
                             """SELECT notes.*, pins.note IS NOT NULL AS pinned FROM notes
                             LEFT JOIN pins ON notes.id=pins.note ORDER BY id DESC""")])
