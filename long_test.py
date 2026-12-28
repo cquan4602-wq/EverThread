@@ -1,5 +1,5 @@
 from pathlib import Path
-import tempfile,json
+import tempfile,sqlite3,contextlib
 import everthread as et
 from fixture import PROJECT,transcript,QUERY,raw
 CHECKS=["禁止上传原图","AVIF","37","E731","GPU 并发","CPU 串行","低电量","断电恢复"]
@@ -7,9 +7,10 @@ def seed():
     et.run('create',project=PROJECT)
     et.run('create',project="对照样本")
     et.run('save',project="对照样本",body="已解决：E731 使用另一项目的假办法。")
-    for q,a in transcript():
-        for body in ("提问："+q,"回复："+a):
-            et.run('save',project=PROJECT,body=body)
+    with contextlib.closing(sqlite3.connect(et.HOME/"memory.db")) as db,db:
+        for q,a in transcript():
+            et.ledger.save(db,PROJECT,"提问："+q,"user")
+            et.ledger.save(db,PROJECT,"回复："+a,"agent")
 def ask(i=1):
     return et.run("bridge",client="Codex",event=dict(hook_event_name="UserPromptSubmit",session_id="sample",turn_id=str(i),prompt=QUERY))
 def score(text):

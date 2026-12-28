@@ -1,6 +1,6 @@
 import json, os, re, sys, sqlite3, webbrowser, secrets
 from pathlib import Path
-import bridge, memory
+import bridge, memory, ledger
 from context_engine import DEFAULT, STYLES, SYSTEM_SPACES, compact, validate, header
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -73,6 +73,8 @@ def run(op="list", **d):
                     profile = validate({**profile, "budget":d["budget"]})
                 notes=memory.recall(db,p,d.get("focus",""),bridge.read_options(db)["lessons"])
                 return compact(p, profile, notes, d.get("focus", ""))
+            elif op == "review":
+                ledger.review(db,p,d["id"],d["action"])
             elif op == "pin":
                 if not db.execute("SELECT 1 FROM notes WHERE id=? AND project=?", (d["id"],p)).fetchone():
                     raise ValueError("记忆已变动，请刷新")
@@ -90,7 +92,7 @@ def run(op="list", **d):
                 if op=="save":
                     if not body:
                         raise ValueError("请填写记忆")
-                    db.execute("INSERT INTO notes(project,body) VALUES(?,?)",(p,body))
+                    ledger.save(db,p,body,"manual")
                 elif op=="move":
                     db.execute("DELETE FROM pins WHERE note=?", (d["id"],))
                     db.execute("UPDATE notes SET project=? WHERE id=?",(p,d["id"]))
@@ -101,10 +103,16 @@ def run(op="list", **d):
                 db.execute("DELETE FROM notes WHERE id=?",(d["id"],))
             elif op=="list":
                 memory.index_notes(db)
-                return dict(groups=memory.GROUPS,auto=bridge.status(db),projects=projects, styles=STYLES, defaults=DEFAULT,
-                            system=SYSTEM_SPACES, notes=[dict(x) for x in db.execute(
-                            """SELECT notes.*, l.kind, pins.note IS NOT NULL AS pinned FROM notes
-                            JOIN et_labels l ON l.note=notes.id LEFT JOIN pins ON notes.id=pins.note ORDER BY id DESC""")])
+                rows=[]
+                sleep=bridge.read_options(db)["sleep"]
+                for name in projects:
+                    batch=ledger.records(db,name)
+                    receipt=ledger.decide([r.copy() for r in batch],sleep=sleep).receipt
+                    for record,decision in zip(batch,receipt):
+                        record.update(decision)
+                        rows.append(record)
+                return dict(groups=memory.GROUPS,auto=bridge.status(db),projects=projects,styles=STYLES,
+                            defaults=DEFAULT,system=SYSTEM_SPACES,notes=sorted(rows,key=lambda r:-r["id"]))
             else:
                 raise ValueError("未知操作")
             return {"project":p}

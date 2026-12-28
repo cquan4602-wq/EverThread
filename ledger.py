@@ -1,0 +1,222 @@
+"""Project-local, reversible decisions over immutable note text. No model or network."""
+from collections import defaultdict
+from datetime import datetime, timedelta
+import re
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS et_source(note INTEGER PRIMARY KEY, role TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS et_review(note INTEGER PRIMARY KEY, action TEXT NOT NULL,
+    horizon INTEGER NOT NULL, seq INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS et_review_clean AFTER DELETE ON notes BEGIN
+    DELETE FROM et_source WHERE note=old.id;
+    DELETE FROM et_review WHERE note=old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS et_review_reset AFTER UPDATE OF project,body ON notes BEGIN
+    DELETE FROM et_review WHERE note=old.id;
+END;
+"""
+FIELDS = {
+    "主题色": "主题色|主色调|主色|品牌色|主题颜色",
+    "背景色": "背景色|背景颜色",
+    "按钮颜色": "按钮颜色|按钮色",
+    "导出格式": "离线导出格式|导出格式|输出格式",
+    "批次上限": "单批上限|批次上限|每批上限|每批最多",
+    "默认语言": "默认语言|界面语言",
+    "数据库": "数据库|存储引擎",
+    "端口": "服务端口|端口号|端口",
+    "框架": "前端框架|后端框架|开发框架",
+}
+SCOPE=re.compile(r"深色模式|浅色模式|夜间模式|日间模式|生产环境|测试环境|开发环境|移动端|桌面端|安卓端|iOS端|首页|详情页|封面|登录页")
+VALUE=re.compile(r"^\s*(?:现在|最终|以后|统一|还是|就|先|确定|决定|从[^，。；]{1,15}?)?\s*"
+                 r"(?:改成|改为|换成|换为|改用|设为|定为|调整为|设置为|确定为|使用|采用|选用|选择|默认|就是|用|为|是|[:：=])\s*"
+                 r"([^，,。！？；;\n]{1,42})[，,。！？；;\n]?$")
+TENTATIVE=re.compile(r"未决定|未确认|还没确认|先不改|不改成|不改为|之前|曾经|假设|推测|假设|可能|大概|也许|猜|似乎|建议|考虑|要不|要不要|是否|如果|假如|例如|比如|备选|试试|或许|\?|？|吗[。！]?$|未确定|待确认|还没定|暂定|不确定|好像|据说|maybe|perhaps",re.I)
+REVISION=re.compile(r"决定|确定|确认|最终|改成|改为|改用|换成|换为|调整为|纠正|更正|以后|定为|以此为准|不再")
+SPLIT=re.compile(r"\n+|(?<=[。！？；])|(?<=[.!?])\s+")
+NEGATIVE=re.compile(r"禁止|不得|不许|必须|不要|不能|仅限|不允许|只能|严禁")
+LABELS={"user":"用户原话","agent":"助手回复","manual":"手动记录","legacy":"历史记录"}
+ACTION={"auto":"按规则判断","confirm":"用户确认","mute":"已忽略"}
+
+
+def save(db,project,body,role):
+    ident=db.execute("INSERT INTO notes(project,body) VALUES(?,?)",(project,body)).lastrowid
+    db.execute("INSERT INTO et_source VALUES(?,?)",(ident,role))
+    return ident
+
+
+def review(db,project,ident,action):
+    if action not in ACTION or not db.execute("SELECT 1 FROM notes WHERE project=? AND id=?",(project,ident)).fetchone():
+        raise ValueError("这条记忆已变动，请刷新后重试。")
+    if action=="auto":
+        db.execute("DELETE FROM et_review WHERE note=?",(ident,))
+    else:
+        db.execute("""INSERT OR REPLACE INTO et_review VALUES(?,?,
+          (SELECT max(id) FROM notes),(SELECT coalesce(max(seq),0)+1 FROM et_review))""",(ident,action))
+    db.execute("DELETE FROM et_sent WHERE project=?",(project,))
+
+
+def field_of(sentence):
+    """Only match bounded, explicit settings. Do not infer a slot from a color alone."""
+    hits=[]
+    for label,pattern in FIELDS.items():
+        for m in re.finditer(pattern,sentence):
+            hits.append((label,m))
+    if not hits:
+        # A stand-alone colour decision must not overwrite a scoped UI property.
+        colour=re.fullmatch(r"(?:提问：|回复：)?(?:决定[：:]?)?(?:最终|现在|还是|就)?(?:使用|用|改成|改为|选|换成)([蓝红黄绿白黑紫橙青粉灰]色)(?:吧|了)?[。！]?",sentence)
+        if colour:
+            return "配色",colour[1]
+    if len(hits)!=1 or len(SCOPE.findall(sentence))>1:
+        return None
+    label,m=hits[0]
+    if label=="框架":
+        label=m[0]
+    scope=SCOPE.search(sentence)
+    if scope:
+        label=scope[0]+"·"+label
+    tail=sentence[m.end():]
+    if m[0]=="每批最多":
+        tail="为"+tail
+    value=VALUE.fullmatch(tail)
+    if not value or re.search(r"别|不再|不要|并非|不是|不改|先别|暂不|保持不变|禁止",sentence[:m.end()]):
+        return None
+    v=re.sub(r"[\s。；！]+$","",value[1]).casefold()
+    if not v or re.search("或者|还是|还是用|不变|不确定|暂时|不知道|什么|不再|原来|之前",v):
+        return None
+    return label,v
+
+
+def source(row):
+    if row["role"]:
+        return row["role"]
+    if row["body"].startswith("回复："):
+        return "agent"
+    if row["body"].startswith("提问："):
+        return "user"
+    return "legacy"
+
+
+def records(db,project,limit=-1):
+    return [dict(r) for r in db.execute("""SELECT n.*,l.kind,l.issue,s.role,
+        pins.note IS NOT NULL AS pinned,coalesce(v.action,'auto') AS action,
+        coalesce(v.horizon,0) AS horizon,coalesce(v.seq,0) AS seq
+        FROM notes n JOIN et_labels l ON l.note=n.id LEFT JOIN pins ON pins.note=n.id
+        LEFT JOIN et_source s ON s.note=n.id LEFT JOIN et_review v ON v.note=n.id
+        WHERE n.project=? ORDER BY n.id DESC LIMIT ?""",(project,limit))]
+
+
+class Selection(list):
+    def __init__(self):
+        super().__init__()
+        self.receipt=[]
+
+
+def decide(rows,focus="",sleep=True,current=""):
+    """Build the effective projection. Raw notes and history are never rewritten."""
+    now=datetime.now()
+    threshold=(now-timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+    terms={x.casefold() for x in re.split(r"[,，\s]+",focus) if len(x)>=2}
+    choices=defaultdict(list)
+    parts={}
+    out=Selection()
+    out.original=sum(len(r['body']) for r in rows)
+    if current:
+        # Shadow old matching settings before the new user instruction is persisted.
+        for s in SPLIT.split(current):
+            slot=field_of(s)
+            if slot and not TENTATIVE.search(s) and REVISION.search(s):
+                choices[slot[0]].append(((float("inf"),0,0),slot[1],True,None))
+    for pos,r in enumerate(rows):
+        ident=r["id"]
+        origin=source(r)
+        human=r["action"]=="confirm"
+        r.update(origin=LABELS[origin],state="正常",reason="本项目的近期记录",confirmed=human)
+        if human:
+            r.update(state="已确认",reason="由你明确确认")
+        elif origin=="agent":
+            r.update(state="助手转述",reason="只作参考，没有独立核实")
+        body=r["body"]
+        pieces=[]
+        for i,raw in enumerate(SPLIT.split(re.sub(
+                r"[,，]\s*(?=禁止|不得|不许|必须|不要|不能|仅限|不允许|只能|严禁|另一个要求|主题色|背景色|按钮颜色|导出格式|下一步[：:])",
+                "。",body))):
+            s=raw.strip()
+            if not s:
+                continue
+            slot=field_of(s)
+            uncertain=bool(TENTATIVE.search(s)) and not human
+            tag=(ident,i)
+            pieces.append((tag,s,slot,uncertain))
+            if slot and (human or (origin!="agent" and not uncertain)):
+                rank=(max(ident,r["horizon"]),r["seq"],i)
+                choices[slot[0]].append((rank,slot[1],human or bool(REVISION.search(s)),tag))
+        parts[ident]=pieces
+        old=pos>=120 or r["stamp"]<threshold
+        protected=(r["pinned"] or human or r["kind"]!="一般记录" or NEGATIVE.search(body)
+                   or any(slot and not tentative for _,_,slot,tentative in pieces))
+        if sleep and old and not protected:
+            matches=[x for x in terms if x in body.casefold()]
+            if any(len(x)>=3 for x in matches) or len(matches)>=2 or (len(terms)==1 and matches):
+                r.update(state="已唤醒",reason="旧记录与这次关键词相符")
+            else:
+                r.update(state="已休眠",reason="超过 30 天或不在最近 120 条内，原文仍可搜索")
+    verdict={}
+    conflicts={}
+    for key,claims in choices.items():
+        claims.sort(reverse=True)
+        top=claims[0]
+        rivals=set()
+        for _,v,decisive,_ in claims:
+            rivals.add(v)
+            if decisive:
+                break
+        if len(rivals)>1:
+            conflicts[key]=top[3]
+            verdict[key]=None
+        else:
+            verdict[key]=top[3]
+    for r in rows:
+        ident=r["id"]
+        kept=[]
+        rejected=[]
+        agent=source(r)=="agent" and not r["confirmed"]
+        if r["action"]=="mute":
+            r.update(state="已忽略",reason="你选择了不再带上，仍可恢复")
+        elif r["state"]!="已休眠":
+            for tag,s,slot,uncertain in parts[ident]:
+                if slot:
+                    key=slot[0]
+                    winner=verdict.get(key)
+                    if agent or uncertain:
+                        rejected.append(("待核实","助手或疑问句不能替你做决定"))
+                        continue
+                    if key in conflicts:
+                        rejected.append(("待确认",f"{key}有不同说法，请选一条确认"))
+                        if tag==conflicts[key]:
+                            kept.append(f"【待确认】{key}有不同说法，请先向用户确认。")
+                        continue
+                    if tag!=winner:
+                        why=f"已被 #{winner[0]} 的{key}替代" if winner else "当前消息已改动这一项"
+                        rejected.append(("已替代",why))
+                        continue
+                    r.update(state="当前决定",reason=f"{key}以这条为准" + ("（你已确认）" if r["confirmed"] else ""))
+                if uncertain and not NEGATIVE.search(s.replace("要不要","")):
+                    rejected.append(("待核实","提问或猜想不当成已确认事实"))
+                    continue
+                if agent and (r["kind"] in ("验证记录","项目决定","有效做法","需求与限制")
+                              or NEGATIVE.search(s) or re.search(r"已验证|已确认|已实测|通过|成功|确定",s)):
+                    s="【助手未核】"+s
+                kept.append(s)
+            if rejected:
+                state,reason=rejected[0]
+                if kept and not any(x.startswith("【待确认】") for x in kept):
+                    state="部分保留"
+                    reason+="，其他句子照常判断"
+                r.update(state=state,reason=reason)
+        out.receipt.append({k:r[k] for k in ("id","state","reason","origin","action")})
+        if kept:
+            r["body"]="\n".join(kept)
+            if r["state"]=="已唤醒":
+                r["wake"]=True
+            out.append(r)
+    return out

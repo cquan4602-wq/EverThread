@@ -83,12 +83,23 @@ dialog .error{color:#aa3922}
 @media(max-width:750px){body{display:block}aside{padding:14px;display:block}.brand{margin:0 0 10px}aside button{width:auto;flex-shrink:0;margin:0}#add{float:right;margin:0;width:auto;padding:7px 10px}aside .caption,.base{display:none}nav{display:flex;overflow:auto;clear:both}main{padding:18px}.top{margin-bottom:12px}#intro{padding:18px}#intro p{max-width:100%}#intro svg{display:none}#side{grid-template-columns:1fr}.panel{padding:16px}h1{font-size:26px}}
 #controls input{display:inline;width:17px;height:17px;vertical-align:middle;margin:0 10px 0 0;accent-color:#12604f}
 #controls label{font-weight:400;margin:10px 0;cursor:pointer}
+#receipt{border-top:1px solid var(--line);margin:12px 0;padding-top:12px}
+#receipt summary,article summary{cursor:pointer;color:#17604e;font-size:14px}
+#checks{max-height:min(32vh,320px);overflow:auto;margin-top:12px}
+#checks div{padding:8px 0;border-bottom:1px solid #edf0eb;font-size:13px;overflow-wrap:anywhere}
+#checks b{margin-right:8px;color:#266756}
+article details{border-top:1px solid #edf0eb;margin-top:12px;padding-top:10px}
+article details p{font-size:13px;color:var(--muted);margin:8px 0}
+article details button{margin:0 6px 6px 0}
+article .alert{color:#925416}article .current{color:#0b6956}
+#filterbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+#filterbar select{max-width:100%;font-size:14px}
 </style>
 <aside>
 <button id="add">＋ 新建会话</button>
 <div class="brand"><svg viewBox="0 0 48 30" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M24 15C15-2 3 3 3 15s12 17 21 0S45-1 45 15s-12 14-18 5"/></svg>EverThread</div>
 <nav id="common"></nav><small class="caption">我的会话</small><nav id="spaces"></nav>
-<div class="base">●　记忆存本机　 ·　 v0.5</div>
+<div class="base">●　记忆存本机　 ·　 v0.6</div>
 </aside>
 <main>
 <header class="top"><button id="auto" disabled>自动记忆</button><button id="copy" class="ghost">复制原文</button></header>
@@ -111,7 +122,8 @@ dialog .error{color:#aa3922}
 <footer><select id="dest" aria-label="保存位置"></select><button class="go" id="save">保存记忆</button></footer>
 </section>
 <input type="search" id="search" placeholder="搜索记忆原文…" aria-label="搜索记忆原文">
-<select id="kind" aria-label="按记忆类型筛选" style="margin-bottom:14px"><option value="">全部类型</option></select><div id="feed"></div>
+<div id="filterbar"><select id="kind" aria-label="按记忆类型筛选"><option value="">全部类型</option></select>
+<select id="state" aria-label="按记忆状态筛选"><option value="">全部状态</option><option>待确认</option><option>当前决定</option><option>待核实</option><option>已替代</option><option>部分保留</option><option>已休眠</option><option>已忽略</option><option>已确认</option><option>助手转述</option><option>正常</option></select></div><div id="feed"></div>
 </div>
 <div id="side" hidden>
 <section class="panel">
@@ -139,6 +151,7 @@ dialog .error{color:#aa3922}
 <label><input type="checkbox" data-key="write">记下新对话</label>
 <label><input type="checkbox" data-key="create">遇到新项目时自动建会话</label>
 <label><input type="checkbox" data-key="adaptive">简单问题少带一些资料</label>
+<label><input type="checkbox" data-key="sleep">旧闲聊自动休眠，点名时再找回</label>
 <label><input type="checkbox" data-key="lessons">带上过去失败的原因和后来的做法</label>
 <label><input type="checkbox" data-key="check">提醒助手先验证，再做复杂改动</label>
 <p class="hint">修改立即保存，适用于两个助手。关闭自动记录后，不再新建会话。关闭读取后，不会带入历史或发送验证提醒。</p>
@@ -172,6 +185,8 @@ dialog .error{color:#aa3922}
 <p id="source" class="hint"></p>
 <label>本次重点（可选）<input type="search" id="focus" placeholder="输入关键词，多个用空格分隔"></label>
 <p id="count"></p><div id="output"></div>
+<details id="receipt"><summary>记忆回执 · 为什么选这些？</summary><div id="checks"></div>
+<small>回执只给你看，不复制给助手。回到原文卡片，点开状态即可纠正。</small></details>
 <small>省略号表示长句可能被截断。复制前请核对，原文仍保存在本地。</small>
 <p class="error"></p>
 <footer><button class="cancel">关闭</button><button class="go" id="packCopy">复制给 Agent</button></footer>
@@ -211,7 +226,7 @@ function options(s, v, auto=false) {
 function personal(k) {return k && !data.system.includes(k)}
 function switchTo(k) {
   drafts.set(current,$('#draft').value)
-  $('#kind').value=''
+  $('#kind').value=$('#state').value=''
   current = k
   $('#draft').value = drafts.get(k) || ''
   $('#search').value = ''
@@ -262,7 +277,7 @@ async function refresh(reset=false) {
 function render() {
   const f = $('#feed')
   f.replaceChildren()
-  visible = data.notes.filter(x=>(!$('#kind').value||x.kind===$('#kind').value)&&(!current||x.project===current)&&x.body.toLowerCase().includes($('#search').value.toLowerCase()))
+  visible = data.notes.filter(x=>(!$('#state').value||x.state===$('#state').value)&&(!$('#kind').value||x.kind===$('#kind').value)&&(!current||x.project===current)&&x.body.toLowerCase().includes($('#search').value.toLowerCase()))
   $('#total').textContent = visible.length+' 条记忆'
   if (!visible.length) {
     const empty = el('div',$('#search').value?'没有匹配的记忆':'还没有记忆，试着保存第一段对话吧。')
@@ -285,6 +300,25 @@ function render() {
     }
     bar.append(del)
     a.append(h,el('p',x.body),bar)
+    if(personal(x.project)){
+      const info=el('details','')
+      const why=el('summary',x.state+' · '+x.origin)
+      why.className=['待确认','待核实'].includes(x.state)?'alert':'current'
+      info.append(why,el('p',x.reason))
+      for(const [action,title] of [['confirm','以这条为准'],['mute','不再带上'],['auto','恢复自动判断']]){
+        if(x.action===action)continue
+        const b=el('button',title)
+        b.dataset.action=action
+        b.onclick=async()=>{
+          if(action==='confirm'&&!confirm('确认整条记录？其中的决定会优先于之前的说法。'))return
+          await api('review',{id:x.id,project:x.project,action})
+          tell(action==='mute'?'原文还在，不再自动带上。':action==='confirm'?'已按你的选择更新。':'已恢复自动判断。')
+          await refresh()
+        }
+        info.append(b)
+      }
+      a.append(info)
+    }
     f.append(a)
   }
 }
@@ -317,6 +351,7 @@ $('#save').onclick=async()=>{
 }
 $('#search').oninput=()=>{if(data)render()}
 $('#copy').onclick=async()=>{
+  if(visible.some(x=>['已替代','已忽略','部分保留','待核实','待确认','已休眠'].includes(x.state))&&!confirm('复制原文也会带上未生效的说法。只想给助手看当前重点，请改用右侧预览。继续复制原文？'))return
   if(!visible.length)return tell('没有可复制的记忆')
   if(!current && !confirm('将复制所有匹配的会话原文，可能包含不同项目的内容。继续？'))return
   await navigator.clipboard.writeText(visible.map(x=>'['+x.project+'] '+x.body).join('\n'))
@@ -356,6 +391,17 @@ async function preview() {
   $('#count').textContent='原文 '+d.original+' 字 → 含设定 '+d.chars+' 字 · 选取 '+d.used+' / '+d.total+' 条'
   if(d.missing)$('#count').textContent+=' · '+d.missing+' 句重点未完整带上，请增加字数'
   $('#output').textContent=d.text
+  const box=$('#checks')
+  box.replaceChildren()
+  const records=new Map(data.notes.filter(n=>n.project===current).map(n=>[n.id,n]))
+  for (const x of d.receipt){
+    const line=el('div','')
+    line.append(el('b','#'+x.id+' · '+(!x.included?'未带':x.state==='待确认'?'仅提示冲突':x.state==='部分保留'?'带上部分':'带上')+' · '+x.state),el('span',x.reason))
+    const raw=records.get(x.id)?.body
+    if(raw)line.append(el('p',raw.slice(0,90)+(raw.length>90?'…':'')))
+    box.append(line)
+  }
+  $('#receipt').hidden=!d.receipt.length
   $('#packCopy').disabled=false
 }
 $('#preview').onclick=()=>{
@@ -371,7 +417,7 @@ $('#packCopy').onclick=async()=>{
   $('#package').close()
   tell('上下文已复制，可粘贴给 Agent')
 }
-$('#kind').onchange=render
+$('#state').onchange=$('#kind').onchange=render
 let paused=false
 function showAuto(info){
   paused=info.paused
