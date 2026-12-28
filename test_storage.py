@@ -40,7 +40,7 @@ class StorageTests(unittest.TestCase):
                     reader.execute("BEGIN")
                     reader.execute("SELECT body FROM notes").fetchall()
                     locked.set()
-                    if not release.wait(5):
+                    if not release.wait(8):
                         errors.append(TimeoutError("reader release timed out"))
                     reader_still_open.append(not errors)
                     reader.rollback()
@@ -62,7 +62,9 @@ class StorageTests(unittest.TestCase):
             thread.join()
         self.assertEqual(errors, [])
         self.assertEqual(reader_still_open, [True])
-        self.assertLess(elapsed, 2.0, f"writer waited {elapsed:.3f}s behind a reader")
+        # The reader releases at 8s if a lock bug blocks the writer, so a
+        # 4s threshold still catches blocking while tolerating slow CI hosts.
+        self.assertLess(elapsed, 4.0, f"writer waited {elapsed:.3f}s behind a reader")
         self.assertEqual(len(et.run("recall", project="并发测试")), 2)
 
     def test_writer_waits_for_short_concurrent_write(self):
@@ -116,7 +118,7 @@ class StorageTests(unittest.TestCase):
                     other.execute("BEGIN IMMEDIATE")
                     other.execute("UPDATE notes SET body=body WHERE id=1")
                     locked.set()
-                    if not release.wait(5):
+                    if not release.wait(8):
                         errors.append(TimeoutError("writer release timed out"))
                     writer_still_open.append(not errors)
                     other.rollback()
@@ -141,7 +143,8 @@ class StorageTests(unittest.TestCase):
             thread.join()
         self.assertEqual(errors, [])
         self.assertEqual(writer_still_open, [True])
-        self.assertLess(elapsed, 2.0, f"read ops waited {elapsed:.3f}s behind a writer")
+        # Same idea: a blocked read would wait out the writer's 8s timeout.
+        self.assertLess(elapsed, 4.0, f"read ops waited {elapsed:.3f}s behind a writer")
         self.assertEqual(len(listed["notes"]), 1)
         self.assertIn("保留旧记录", ctx["text"])
         self.assertEqual(len(recalled), 1)

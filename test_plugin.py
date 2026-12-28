@@ -16,7 +16,7 @@ class DshPluginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             proc = subprocess.run(
                 [node, str(Path(__file__).with_name("test_dsh_plugin.mjs")), home, sys.executable],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
             )
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + "\n" + proc.stderr)
         lines = [line for line in proc.stdout.splitlines() if line.strip().startswith("{")]

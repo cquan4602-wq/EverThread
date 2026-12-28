@@ -49,7 +49,19 @@ jobs:
           node-version: "22"
 
       - name: Unit tests (includes DSH plugin integration test)
-        run: python -X utf8 -m unittest -v
+        shell: bash
+        run: |
+          set -o pipefail
+          python -X utf8 -m unittest -v 2>&1 | tee unit-tests.log
+
+      - name: Report failing unit tests
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f unit-tests.log ]; then
+            grep -E '^(FAIL|ERROR):' unit-tests.log || true
+            while IFS= read -r line; do echo "::error title=Unit test failure::$line"; done < <(grep -E '^(FAIL|ERROR):' unit-tests.log || true)
+          fi
 
       - name: Audit memory
         run: python -X utf8 audit_memory.py

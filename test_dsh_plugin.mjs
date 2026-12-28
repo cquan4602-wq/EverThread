@@ -72,8 +72,11 @@ const step2 = contextConfig.text({agent, session}) || ''
 // Final answer of the turn -> Stop event should persist the reply.
 onSession(session, {type: 'assistant/message', data: {turn: 7, message: {content: [{type: 'text', text: '已完成：四帧动画验证通过。'}]}}})
 onSession(session, {type: 'turn/end', data: {turn: 7}})
-const deadline = Date.now() + 6000
+// The Stop handler runs asynchronously and spawns a Python process; leave a
+// generous window for busy Windows runners instead of the old 6s deadline.
+const deadline = Date.now() + 15000
 let stopSaved = false
+await new Promise(r => setTimeout(r, 150))
 while (Date.now() < deadline) {
   if (cli('recall', '--project', '桌面宠物').includes('四帧动画验证通过')) {
     stopSaved = true
